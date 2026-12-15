@@ -1,0 +1,4687 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a1b26">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sudoku">
+<link rel="icon" type="image/svg+xml" href="./icon.svg">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<title>Sudoku</title>
+<meta name="description" content="Fill the grid with 1 to 9, once per row, column and box">
+<script>
+  // Before the first paint: the chosen theme, and on a web server the install and offline parts.
+  // A page opened from a file skips those, since a browser refuses them there.
+  (() => {
+    let cream = false;
+    try { cream = JSON.parse(localStorage.getItem('omarchy-game:sudoku:theme')) === 'cream'; } catch {}
+    document.documentElement.dataset.theme = cream ? 'cream' : 'dark';
+    if (cream) {
+      document.querySelector('meta[name="theme-color"]').content = '#f4ecd8';
+      document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content = 'default';   // dark text on cream
+    }
+    if (!/^https?:$/.test(location.protocol)) return;
+    const manifest = document.createElement('link');
+    manifest.rel = 'manifest';
+    manifest.href = './manifest.webmanifest';
+    document.head.append(manifest);
+    navigator.serviceWorker?.register('./sw.js').catch(() => {});
+    navigator.storage?.persist?.().catch(() => {});   // ask the browser not to evict saves; a refusal changes nothing
+  })();
+</script>
+<style>
+  /* first paint only: the module below sets these again from the palette in use */
+  :root { --background: #1a1b26; --foreground: #a9b1d6; --accent: #7aa2f7; --yellow: #e0af68; --red: #f7768e; }
+  :root[data-theme="cream"] { --background: #f4ecd8; --foreground: #3b3428; --accent: #1f5f99; --yellow: #805300; --red: #b3261e; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace; }
+  canvas { display: block; }
+  #hud { position: fixed; z-index: 5; inset: 16px 20px auto 20px; display: flex; justify-content: space-between; font-size: 20px; pointer-events: none; }
+  .screen { position: fixed; z-index: 4; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
+  .screen.show { display: grid; }
+  .screen > div { padding: 28px 44px; border-radius: 14px; background: color-mix(in srgb, var(--background) 88%, transparent); border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); }
+  .screen button, .screen [data-click] { pointer-events: auto; }
+  .screen h1 { margin: 0 0 16px; font-size: 64px; letter-spacing: 4px; color: var(--accent); }
+  .screen p { margin: 8px 0; font-size: 18px; }
+  .key { color: var(--accent); }
+  .dim { color: color-mix(in srgb, var(--foreground) 55%, var(--background)); }
+  #help table { margin: 12px auto; border-spacing: 20px 6px; font-size: 18px; text-align: left; }
+
+  :root { --board: min(62vh, calc(100vh - 230px), 88vw, 540px); }
+  #board { position: fixed; z-index: 2; inset: 0; box-sizing: border-box; padding: 44px 0 8px; display: grid; place-items: center; opacity: 0; pointer-events: none; transition: opacity .22s ease; }
+  #board.show { opacity: 1; }
+  #board .stack { display: flex; flex-direction: column; gap: 10px; align-items: center; pointer-events: auto; }
+  #grid {
+    width: var(--board); height: var(--board);
+    display: grid; grid-template-columns: repeat(9, 1fr); grid-template-rows: repeat(9, 1fr);
+    background: color-mix(in srgb, var(--background) 90%, var(--foreground));
+    border: 2px solid color-mix(in srgb, var(--foreground) 42%, transparent);
+    border-radius: 12px; overflow: hidden; box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
+  }
+  .cell {
+    position: relative; display: grid; place-items: center;
+    font-size: calc(var(--board) / 19); line-height: 1;
+    border-right: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+    color: var(--accent); cursor: pointer; user-select: none;
+    transition: background-color .12s ease;
+  }
+  .cell.er { border-right-width: 2px; border-right-color: color-mix(in srgb, var(--foreground) 40%, transparent); }
+  .cell.eb { border-bottom-width: 2px; border-bottom-color: color-mix(in srgb, var(--foreground) 40%, transparent); }
+  .cell.given { color: var(--foreground); font-weight: 700; }
+  .cell.peer { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  .cell.same .val { text-shadow: 0 0 8px var(--accent), 0 0 20px var(--accent), 0 0 34px color-mix(in srgb, var(--accent) 55%, transparent); }
+  .cell.spot { box-shadow: inset 0 0 0 2px var(--accent); }
+  .cell.clue-region { background: color-mix(in srgb, var(--yellow) 13%, transparent); }
+  .cell.clue { box-shadow: inset 0 0 0 2px var(--yellow); }
+  .cell.clue-cut { background: color-mix(in srgb, var(--yellow) 18%, transparent); }
+  .cell.sel { background: color-mix(in srgb, var(--accent) 30%, transparent); box-shadow: inset 0 0 0 2px var(--accent); }
+  .cell.wrong { color: var(--red); }
+  .cell .notes {
+    position: absolute; inset: 2px; display: grid;
+    grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); place-items: center;
+    font-size: calc(var(--board) / 46);
+    color: color-mix(in srgb, var(--foreground) 68%, var(--background));
+  }
+  .cell .notes span.hit { color: var(--accent); font-weight: 700; text-shadow: 0 0 6px var(--accent), 0 0 14px color-mix(in srgb, var(--accent) 70%, transparent); }
+  /* killer cages: a dashed outline inside the cells, open towards cage-mates, sum in the first cell */
+  .cage { position: absolute; pointer-events: none; display: none; border: 0 dashed color-mix(in srgb, var(--foreground) 60%, transparent); }
+  .killer .cage { display: block; }
+  .cage .sum {
+    position: absolute; left: 1px; top: 0; line-height: 1; font-weight: 400; text-shadow: none;
+    font-size: max(9px, calc(var(--board) / 52)); color: var(--foreground);
+  }
+  .killer .cell .notes { inset: 24% 4px 4px; font-size: calc(var(--board) / 54); }
+  #pad { width: var(--board); display: grid; grid-template-columns: repeat(9, 1fr) 1.5fr 1.5fr; gap: 6px; }
+  #pad button {
+    font: inherit; font-size: calc(var(--board) / 32); padding: 7px 0; border-radius: 8px; white-space: nowrap;
+    border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent);
+    background: color-mix(in srgb, var(--background) 82%, var(--foreground));
+    color: var(--foreground); cursor: pointer;
+  }
+  #pad button:hover { background: color-mix(in srgb, var(--accent) 22%, var(--background)); }
+  #pad button.on { background: var(--accent); color: var(--background); border-color: var(--accent); }
+  #pad button.done { color: transparent; border-color: transparent; background: transparent; pointer-events: none; }
+  .levels { display: flex; gap: 8px; justify-content: center; margin: 18px 0 8px; flex-wrap: wrap; }
+  .levels button {
+    font: inherit; font-size: 18px; padding: 8px 18px; border-radius: 9px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent);
+    background: transparent; color: var(--foreground);
+  }
+  .levels button.on { background: var(--accent); color: var(--background); border-color: var(--accent); }
+  .options { display: flex; gap: 8px; justify-content: center; margin: 8px 0 4px; flex-wrap: wrap; }
+  .options button {
+    font: inherit; font-size: 15px; padding: 6px 14px; border-radius: 8px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent);
+    background: transparent; color: color-mix(in srgb, var(--foreground) 75%, var(--background));
+  }
+  .options button.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .modes { display: flex; gap: 8px; justify-content: center; }
+  .modes button {
+    font: inherit; font-size: calc(var(--board) / 40); padding: 5px 12px; border-radius: 7px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent);
+    background: transparent; color: color-mix(in srgb, var(--foreground) 70%, var(--background));
+  }
+  .modes button.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .modes button:disabled { opacity: .35; cursor: default; }
+  .modes .pick { display: flex; gap: 8px; }
+  .modes .pick[hidden] { display: none; }
+  .modes button.armed { border-color: var(--red); color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+  .modes[hidden] { display: none; }
+  .notice { margin: 0; min-height: 1.2em; font-size: calc(var(--board) / 34); color: var(--accent); }
+  #learn-open, #learn-back, #learn-paused {
+    font: inherit; font-size: 17px; padding: 8px 18px; border-radius: 9px; cursor: pointer;
+    border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+    background: transparent; color: var(--accent);
+  }
+  #learn-open:hover, #learn-back:hover, #learn-paused:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  #learn > div { max-height: 90vh; overflow-y: auto; }
+  #learn .lessons { display: grid; gap: 8px; margin: 18px 0 10px; }
+  #learn .lessons button {
+    font: inherit; font-size: 17px; padding: 10px 16px; border-radius: 9px; cursor: pointer; text-align: left;
+    display: flex; justify-content: space-between; gap: 18px; align-items: baseline;
+    border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent);
+    background: transparent; color: var(--foreground);
+  }
+  #learn .lessons button:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  #learn .lessons .num { color: var(--accent); }
+  #learn .lessons .why { font-size: 15px; color: color-mix(in srgb, var(--foreground) 55%, var(--background)); }
+  #learn .practice { margin: 22px 0 2px; font-size: 15px; letter-spacing: .16em; color: var(--accent); }
+  .levels .band { font-size: 13px; opacity: .62; margin-left: 7px; }
+  .hintline {
+    margin: 0; min-height: 1.2em; max-width: calc(var(--board) * 1.35); text-align: center; line-height: 1.35;
+    font-size: calc(var(--board) / 36); color: var(--yellow);
+  }
+
+  /* cream: a glow disappears into a light page, so the matching numbers get a filled cell instead */
+  :root[data-theme="cream"] .dim, :root[data-theme="cream"] #learn .lessons .why { color: color-mix(in srgb, var(--foreground) 80%, var(--background)); }
+  :root[data-theme="cream"] .modes button, :root[data-theme="cream"] .options button:not(.on) { color: var(--foreground); }
+  :root[data-theme="cream"] #grid { box-shadow: 0 10px 28px rgba(80, 60, 20, .22); }
+  :root[data-theme="cream"] .cell.same { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  :root[data-theme="cream"] .cell.same .val { text-shadow: none; }
+  :root[data-theme="cream"] .cell .notes span.hit { text-shadow: none; background: color-mix(in srgb, var(--accent) 20%, transparent); border-radius: 3px; }
+
+  /* touch and narrow screens */
+  html, body { touch-action: manipulation; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
+  #board:not(.show) .stack { pointer-events: none; }
+  #menu-btn { pointer-events: auto; font: inherit; font-size: 14px; min-width: 64px; min-height: 40px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent); background: transparent; color: var(--foreground); }
+  #stats > div { pointer-events: auto; max-height: 90vh; overflow-y: auto; }
+  #stats table { margin: 10px auto; border-collapse: collapse; font-size: 16px; }
+  #stats caption { color: var(--accent); letter-spacing: .16em; padding: 4px; }
+  #stats th, #stats td { padding: 3px 9px; text-align: right; font-weight: 400; }
+  #stats th:first-child { text-align: left; }
+  #stats tr:last-child > * { border-top: 1px solid color-mix(in srgb, var(--foreground) 30%, transparent); }
+  .touch { display: none; }
+  @media (pointer: coarse), (max-width: 600px) {
+    .kb { display: none; }
+    .touch { display: revert; }
+    .touch[hidden] { display: none; }
+    #hud { top: calc(8px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); align-items: center; font-size: 15px; }
+    #grade { display: none; }
+    .screen { padding: calc(44px + env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    .screen > div {
+      pointer-events: auto; box-sizing: border-box; width: min(calc(100vw - 20px), 440px); padding: 16px 12px;
+      max-height: calc(100dvh - 52px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain;
+    }
+    .screen h1 { font-size: 40px; margin-bottom: 8px; }
+    .screen p { font-size: 15px; margin: 6px 0; }
+    .levels { margin: 10px 0 6px; }
+    .screen .options { gap: 6px; }
+    .screen .options button { padding: 4px 9px; font-size: 14px; }
+    #learn-open, #learn-paused { font-size: 15px; padding: 8px 10px; }
+    .screen .act { padding: 8px 14px; font-size: 15px; }
+    .screen .levels button, .screen .options button, .screen .kinds button, #learn-open, #learn-back, #learn-paused, .screen .act { min-height: 44px; }
+    .screen .levels button { flex: 1 1 42%; font-size: 17px; padding: 6px 8px; }
+    .levels .band { display: block; margin: 0; font-size: 12px; }
+    #learn .lessons button { flex-direction: column; gap: 2px; font-size: 16px; }
+    #learn .lessons .why { font-size: 13px; }
+    #stats table { font-size: 13px; width: 100%; }
+    #stats th, #stats td { padding: 3px 2px; }
+    #help table { font-size: 14px; border-spacing: 8px 4px; }
+  }
+  .screen .act { font: inherit; font-size: 17px; padding: 8px 22px; margin: 0 4px; border-radius: 9px; cursor: pointer; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--foreground); }
+  @media (orientation: portrait) and (max-width: 600px) {
+    :root { --board: min(calc(100vw - 16px), calc(100dvh - 340px - env(safe-area-inset-top) - env(safe-area-inset-bottom))); }
+    #board { padding: calc(52px + env(safe-area-inset-top)) 0 calc(6px + env(safe-area-inset-bottom)); align-content: safe center; overflow-y: auto; }
+    #board .stack { gap: 8px; }
+    #pad { width: calc(100vw - 16px); grid-template-columns: repeat(6, 1fr); }
+    #pad button { min-height: 44px; font-size: 20px; padding: 0; }
+    #pad button[data-act] { font-size: 14px; }
+    #pad button[data-act="notes"] { grid-column: span 2; }
+    .modes { flex-wrap: wrap; width: calc(100vw - 16px); }
+    #modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .modes button { min-height: 40px; font-size: 13px; padding: 3px 4px; }
+    .modes .pick { flex-wrap: wrap; justify-content: center; }
+    .cell .notes { inset: 1px; font-size: calc(var(--board) / 36); }
+    .killer .cell .notes { inset: 26% 2px 1px; font-size: calc(var(--board) / 42); }
+    .hintline, .notice { font-size: 13px; max-width: calc(100vw - 20px); }
+  }
+  @media (orientation: landscape) and (max-height: 520px) {
+    :root { --board: calc(100dvh - 62px - env(safe-area-inset-bottom)); }
+    #board { padding: 50px env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); align-content: safe center; overflow-y: auto; }
+    #board .stack { display: grid; grid-template-columns: var(--board) minmax(0, 300px); column-gap: 14px; row-gap: 6px; align-content: start; }
+    #board .stack > * { grid-column: 2; }
+    #board .stack > #grid { grid-column: 1; grid-row: 1 / span 7; align-self: start; }
+    #pad { width: 100%; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    #pad button { min-height: 40px; font-size: 17px; padding: 0; }
+    #pad button[data-act] { font-size: 13px; }
+    #pad button[data-act="notes"] { grid-column: span 2; }
+    .modes { flex-wrap: wrap; }
+    #modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; }
+    .modes button { min-height: 36px; font-size: 13px; }
+    .cell .notes { inset: 1px; font-size: calc(var(--board) / 36); }
+    .killer .cell .notes { inset: 26% 2px 1px; font-size: calc(var(--board) / 42); }
+    .hintline, .notice { font-size: 13px; }
+  }
+</style>
+<!-- three.js 0.180 and its bloom passes, as one global THREE (MIT, see THREE-LICENSE.txt).
+     A copy of the Game Vibes build, kept in this folder so the game installs and works
+     offline on its own. A classic script, since a page opened from a file cannot load a module. -->
+<script src="./three.min.js"></script>
+</head>
+<body>
+<div id="hud"><span><span id="score">0:00</span> <span id="mistakes" class="dim"></span> <span id="grade" class="dim"></span></span><button type="button" id="menu-btn" class="touch" hidden>Menu</button><span class="dim">BEST <span id="best">—</span></span></div>
+
+<div id="board"><div class="stack">
+  <div id="grid"></div>
+  <div id="pad">
+    <button type="button" data-digit="1">1</button>
+    <button type="button" data-digit="2">2</button>
+    <button type="button" data-digit="3">3</button>
+    <button type="button" data-digit="4">4</button>
+    <button type="button" data-digit="5">5</button>
+    <button type="button" data-digit="6">6</button>
+    <button type="button" data-digit="7">7</button>
+    <button type="button" data-digit="8">8</button>
+    <button type="button" data-digit="9">9</button>
+    <button type="button" data-act="erase">Erase</button>
+    <button type="button" data-act="notes" id="notes-btn">Notes</button>
+  </div>
+  <div class="modes" id="modes">
+    <button type="button" data-option="flow">Flow mode: on</button>
+    <button type="button" data-option="check">Check errors: off</button>
+    <button type="button" data-act="undo" id="undo-btn">Undo</button>
+    <button type="button" data-act="hint" id="hint-btn">Hint</button>
+  </div>
+  <div class="modes" id="roundbtns">
+    <button type="button" data-act="reset" id="reset-btn">Reset board</button>
+    <button type="button" data-act="new" id="new-btn">New puzzle</button>
+    <span class="pick" id="new-pick" hidden></span>
+  </div>
+  <div class="modes" id="lessonbtns" hidden>
+    <button type="button" data-act="lnext" id="lnext-btn">Next step</button>
+    <button type="button" data-act="lprev">Back a step</button>
+    <button type="button" data-act="lmenu">All patterns</button>
+    <button type="button" data-act="lexit">Leave tutorial</button>
+  </div>
+  <p class="hintline" id="hintline"></p>
+  <p class="notice" id="notice"></p>
+</div></div>
+
+<div id="title" class="screen show"><div>
+  <h1>SUDOKU</h1>
+  <p>Fill every row, column and box with 1 to 9, once each.</p>
+  <div class="options" id="kinds">
+    <button type="button" data-kind="classic">Classic</button>
+    <button type="button" data-kind="killer">Killer</button>
+  </div>
+  <p class="dim" id="kind-rule"></p>
+  <div class="levels" id="levels"></div>
+  <p><button type="button" id="learn-open">Learn techniques →</button> <button type="button" class="act" data-stats>Stats</button></p>
+  <p class="kb"><span class="key">←</span> <span class="key">→</span> choose a level · <span class="key">K</span> classic or killer · <span class="key">Space</span> to start</p>
+  <div class="options" id="options">
+    <button type="button" data-option="flow">Flow mode: on</button>
+    <button type="button" data-option="check">Check errors: off</button>
+    <button type="button" data-option="theme">Theme: dark</button>
+    <button type="button" data-option="sound" class="touch">Sound: on</button>
+  </div>
+  <p class="dim kb">Flow: pick a number with the keys, click a cell or press Enter to place it</p>
+  <p class="dim touch">Flow: pick a number under the board, then tap the cells it goes in</p>
+  <p class="dim kb"><span class="key">F</span> flow · <span class="key">C</span> check errors · ? for all controls</p>
+</div></div>
+
+<div id="paused" class="screen"><div>
+  <h1>PAUSED</h1>
+  <p class="kb">Press <span class="key">Esc</span> to resume</p>
+  <p class="touch"><button type="button" class="act" id="resume-btn">Resume</button></p>
+  <p><button type="button" id="learn-paused">Learn a pattern →</button> <button type="button" class="act" data-stats>Stats</button></p>
+  <div class="options" id="pause-options">
+    <button type="button" data-option="theme">Theme: dark</button>
+    <button type="button" data-option="sound" class="touch">Sound: on</button>
+  </div>
+  <p class="leave kb">Press <span class="key">Q</span> to go back to Game Vibes</p>
+</div></div>
+
+<div id="over" class="screen"><div>
+  <h1 id="over-title">SOLVED</h1>
+  <p id="over-detail"></p>
+  <p id="over-best" class="key"></p>
+  <p class="kb">Press <span class="key">Space</span> to play again</p>
+  <p class="touch"><button type="button" class="act" id="again-btn">Play again</button> <button type="button" class="act" id="menu-over">Menu</button></p>
+  <p><button type="button" class="act" data-stats>Stats</button></p>
+  <p class="dim kb"><span class="key">←</span> <span class="key">→</span> level · <span class="key">K</span> <span id="over-kind"></span></p>
+</div></div>
+
+<div id="help" class="screen"><div>
+  <h1>CONTROLS</h1>
+  <table>
+    <tr><td class="key">← ↑ → ↓ / WASD</td><td>Move the cursor</td></tr>
+    <tr><td class="key">1 – 9</td><td>Choose a number in flow mode, place it otherwise</td></tr>
+    <tr><td class="key">click</td><td>Place the chosen number, or pick a filled cell's number</td></tr>
+    <tr><td class="key">Enter</td><td>Place the chosen number at the cursor, or pick that cell's number</td></tr>
+    <tr><td class="key">right click</td><td>Erase a cell</td></tr>
+    <tr><td class="key">Space</td><td>Notes on or off in flow mode; start a round</td></tr>
+    <tr><td class="key">N</td><td>Pencil notes on or off</td></tr>
+    <tr><td class="key">Backspace / 0</td><td>Clear the cell</td></tr>
+    <tr><td class="key">K</td><td>Classic or killer, on the title and end screens (or under New puzzle)</td></tr>
+    <tr><td class="key">F / C</td><td>Flow mode, check errors, any time</td></tr>
+    <tr><td class="key">U / Ctrl+Z</td><td>Undo the last 5 moves</td></tr>
+    <tr><td class="key">L</td><td>Learn a pattern — lessons, then practice positions</td></tr>
+    <tr><td class="key">H</td><td>Hint — press again for more detail, three steps</td></tr>
+    <tr><td class="key">R / Shift+R</td><td>Press twice: reset this board, or deal a new puzzle at the current level</td></tr>
+    <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
+    <tr><td class="key">M</td><td>Sound on or off</td></tr>
+    <tr><td class="key">?</td><td>This help</td></tr>
+  </table>
+  <p class="dim kb">Press any key to close</p>
+  <p class="dim touch">Tap to close</p>
+</div></div>
+
+<div id="stats" class="screen"><div>
+  <h1>STATS</h1>
+  <p id="streaks"></p>
+  <p id="stats-empty">No games yet. Solve one and it shows up here.</p>
+  <div id="stats-tables"></div>
+  <p class="dim">A game counts as played at your first number or note. The streak counts days, by your local calendar, with at least one solved game. Average is over solved games.</p>
+  <p><button type="button" class="act" id="stats-close">Close</button></p>
+</div></div>
+
+<div id="learn" class="screen"><div>
+  <h1>LEARN</h1>
+  <p class="dim">A board where the pattern is ready, with every candidate pencilled in.</p>
+  <div class="lessons" id="lesson-list"></div>
+  <p class="practice">PRACTICE</p>
+  <p class="dim">More of each pattern, taken from the Sudoku Exchange puzzle bank — and an expert set of X-wing, Y-wing and swordfish boards drawn only from its diabolical bucket.</p>
+  <div class="lessons" id="drill-list"></div>
+  <p><button type="button" id="learn-back">Back to Sudoku</button></p>
+  <p class="dim kb"><span class="key">1</span>–<span class="key">7</span> lessons · practice by clicking · <span class="key">Esc</span> back to the title</p>
+</div></div>
+
+<script type="module">
+
+// =============================================================================
+// SETTINGS — change these.
+// NAME namespaces saved data. PALETTE is the desktop's theme, which Game Vibes hands the game
+// as it opens; the colours written here only stand in without one, so leave them and take
+// every colour in the game from PALETTE.
+// =============================================================================
+const NAME = 'sudoku';
+const PALETTE = themed({
+  mode: 'dark',
+  background: '#1a1b26', foreground: '#a9b1d6', accent: '#7aa2f7', muted: '#414868',
+  red: '#f7768e', green: '#9ece6a', yellow: '#e0af68', blue: '#7aa2f7', magenta: '#ad8ee6', cyan: '#449dab', orange: '#eb927b',
+});
+const BEST_IS = 'lower';                 // 'lower' for times and move counts: then only a won round can set it
+const formatScore = value => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, '0')}`;
+const KEY_REPEAT = false;                 // true: a held move key repeats, for cursors on boards and cards
+
+// =============================================================================
+// THE FRAME, PART ONE: what the game builds on. Keep it; change only ACTIONS, the camera,
+// the lights and the fog. The game may use: renderer, scene, camera, sun, fitCamera, saved,
+// FIXED_SEED, random, isHeld, wasPressed, pointer, wasClicked, pick, pickPlane, sound, noise,
+// score, best, state, shake, $. Names starting with _ are the frame's alone.
+// =============================================================================
+
+// omarchy-games-vibes-launch opens the game as index.html#palette=<the current theme as JSON>, and
+// `omarchy agent look page --theme` does the same for another theme. #seed=1 replays the same round.
+function launchParam(name) {
+  return new URLSearchParams(location.hash.slice(1)).get(name);
+}
+
+function themed(fallback) {
+  let current = {};
+  try { current = JSON.parse(launchParam('palette') ?? '{}'); } catch {}
+  const palette = { ...fallback };
+  for (const key of Object.keys(fallback)) {
+    const value = current[key];
+    if (key === 'mode' ? value === 'light' || value === 'dark' : /^#[0-9a-f]{6}$/i.test(value ?? '')) palette[key] = value;
+  }
+  return palette;
+}
+
+// Saved data. Storage can fail or hold junk; the game must still run.
+const saved = {
+  get(key, fallback) { try { const v = JSON.parse(localStorage.getItem(`omarchy-game:${NAME}:${key}`)); return v ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(`omarchy-game:${NAME}:${key}`, JSON.stringify(value)); } catch {} },
+  remove(key) { try { localStorage.removeItem(`omarchy-game:${NAME}:${key}`); } catch {} },
+};
+
+// The light theme. The other one is PALETTE: the desktop's theme, or the dark colours above.
+// The <style> block repeats a few of these for the first paint.
+const CREAM = {
+  mode: 'light',
+  background: '#f4ecd8', foreground: '#3b3428', accent: '#1f5f99', muted: '#b9a57c',
+  red: '#b3261e', green: '#3f6b22', yellow: '#805300', blue: '#1f5f99', magenta: '#7a3f8f', cyan: '#146b75', orange: '#9a4a12',
+};
+let cream = saved.get('theme', 'dark') === 'cream';
+let colors = cream ? CREAM : PALETTE;
+
+function applyColors() {
+  colors = cream ? CREAM : PALETTE;
+  const root = document.documentElement;
+  root.dataset.theme = cream ? 'cream' : 'dark';
+  for (const [key, value] of Object.entries(colors)) root.style.setProperty(`--${key}`, value);
+  document.querySelector('meta[name="theme-color"]').content = colors.background;
+}
+applyColors();
+
+// Seeded randomness, so #seed=1 plays the same round on every run.
+const FIXED_SEED = launchParam('seed') !== null;
+let _seed = Number(launchParam('seed') ?? Date.now()) >>> 0;
+function random() {
+  _seed = (_seed + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(_seed ^ (_seed >>> 15), _seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+// Without WebGL nothing can draw, so say so in the window rather than show a title screen that never starts.
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+} catch (error) {
+  for (const screen of document.querySelectorAll('.screen, #hud')) screen.remove();
+  document.body.insertAdjacentHTML('beforeend', '<div class="screen show"><div><h1>NO 3D</h1><p>This game needs WebGL, and the browser could not start it on this computer.</p><p class="dim"></p></div></div>');
+  document.querySelector('.screen .dim').textContent = error.message;
+  throw error;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(colors.background);
+scene.fog = new THREE.Fog(colors.background, 30, 70);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+
+// Lit this way, a MeshStandardMaterial shows close to its PALETTE colour in dark and light themes alike.
+const hemisphere = new THREE.HemisphereLight('#ffffff', colors.background, 0.9);
+scene.add(hemisphere);
+const sun = new THREE.DirectionalLight('#ffffff', 1.5);
+sun.position.set(6, 15, 8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 50 });
+scene.add(sun);
+
+// Aim the camera down at a width × depth area around target, tilted from the horizontal, and back it
+// off until all four corners of the area are inside the window with a margin. Call it from resized().
+function fitCamera(width, depth, { tilt = 0.9, target = [0, 0, 0], margin = 0.9 } = {}) {
+  const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z]) => new THREE.Vector3(target[0] + x * width / 2, target[1], target[2] + z * depth / 2));
+  const place = distance => {
+    camera.position.set(target[0], target[1] + distance * Math.sin(tilt), target[2] + distance * Math.cos(tilt));
+    camera.lookAt(...target);
+    camera.updateMatrixWorld();
+  };
+  const fits = () => corners.every(corner => {
+    if (corner.clone().applyMatrix4(camera.matrixWorldInverse).z >= 0) return false;   // behind the camera
+    const p = corner.clone().project(camera);
+    return Math.abs(p.x) <= margin && Math.abs(p.y) <= margin;
+  });
+  let near = 0.5, far = 1000;
+  for (let i = 0; i < 40; i++) {
+    const distance = (near + far) / 2;
+    place(distance);
+    if (fits()) far = distance; else near = distance;
+  }
+  place(far);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (typeof resized === 'function') resized();
+});
+
+// Keys. isHeld() is what is down now. wasPressed() is what went down since it was last asked: once per
+// frame for the screens, and once per simulation step inside update(), so a press is never lost or doubled.
+const ACTIONS = {
+  left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'],
+  action: ['Space', 'Enter'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], mute: ['KeyM'], help: ['Slash'],
+  place: ['Enter', 'NumpadEnter'], erase: ['Backspace', 'Delete', 'Digit0', 'Numpad0'], notes: ['KeyN'], space: ['Space'], undo: ['KeyU'], hint: ['KeyH'],
+};
+const _held = new Set(), _pressed = new Set(), _stepPressed = new Set();
+let _inStep = false;
+const isHeld = action => ACTIONS[action].some(code => _held.has(code));
+const wasPressed = action => ACTIONS[action].some(code => (_inStep ? _stepPressed : _pressed).has(code));
+addEventListener('keydown', event => {
+  if (Object.values(ACTIONS).flat().includes(event.code)) event.preventDefault();
+  const moving = ['left', 'right', 'up', 'down'].some(action => ACTIONS[action].includes(event.code));
+  if (!event.repeat || (KEY_REPEAT && moving)) { _pressed.add(event.code); _stepPressed.add(event.code); }
+  _held.add(event.code);
+  _unlockSound();
+});
+addEventListener('keyup', event => _held.delete(event.code));
+addEventListener('blur', () => _held.clear());
+
+// The mouse, for games that want it. pointer.x/y run -1..1 across the window; wasClicked(button) works
+// like wasPressed (0 left, 1 middle, 2 right); pick(objects) is the nearest hit under the pointer, or null.
+const pointer = new THREE.Vector2(), _clicks = new Set(), _stepClicks = new Set(), _raycaster = new THREE.Raycaster();
+const wasClicked = (button = 0) => (_inStep ? _stepClicks : _clicks).has(button);
+renderer.domElement.addEventListener('pointermove', event => pointer.set(event.clientX / innerWidth * 2 - 1, -(event.clientY / innerHeight) * 2 + 1));
+renderer.domElement.addEventListener('pointerdown', event => { _clicks.add(event.button); _stepClicks.add(event.button); _unlockSound(); });
+renderer.domElement.addEventListener('contextmenu', event => event.preventDefault());
+document.addEventListener('mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });  // a clicked button must not keep focus for Space
+function pick(objects) {
+  _raycaster.setFromCamera(pointer, camera);
+  return _raycaster.intersectObjects(objects, true)[0] ?? null;
+}
+function pickPlane(y = 0) {
+  _raycaster.setFromCamera(pointer, camera);
+  return _raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), new THREE.Vector3());
+}
+
+// Sound, synthesized so the game stays one file. Browsers allow it only after a key press or click.
+let _audio = null, _muted = saved.get('muted', false);
+function _unlockSound() {
+  try { _audio ??= new AudioContext(); _audio.resume(); } catch {}
+}
+function sound(freq = 440, seconds = 0.1, type = 'square', slideTo = freq, volume = 0.15) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, osc = _audio.createOscillator(), gain = _audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), t + seconds);
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  osc.connect(gain).connect(_audio.destination);
+  osc.start(t);
+  osc.stop(t + seconds);
+}
+// Noise for knocks, thuds, explosions and mechanical clicks: lower `tone` sounds duller.
+function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, buffer = _audio.createBuffer(1, Math.ceil(_audio.sampleRate * seconds), _audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const source = _audio.createBufferSource(), filter = _audio.createBiquadFilter(), gain = _audio.createGain();
+  source.buffer = buffer;
+  filter.type = 'lowpass';
+  filter.frequency.value = tone;
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  source.connect(filter).connect(gain).connect(_audio.destination);
+  source.start(t);
+}
+
+const $ = id => document.getElementById(id);
+let state = 'title', score = 0, best = saved.get('best', null), shake = 0;
+let _helpFrom = 'title', _statsFrom = 'title';
+
+// =============================================================================
+// THE GAME — replace this whole section with your game, keeping its shape:
+//   build()            once, at load: meshes, materials, lights, anything reused
+//   reset()            before every round: put everything back to the start
+//   update(dt)         every fixed step while playing: input, movement, rules
+//   draw(dt, alpha)    optional, every frame in every state: animation and effects that change no rules
+//   resized()          optional, at load and when the window changes: fit the camera
+//   screenInput(code)  optional, keys on the title and end screens; return true to keep a key from starting
+//   score              what the HUD shows; set it as the game goes
+//   random()           use instead of Math.random(), so #seed=1 plays the same round every time
+//   endRound(won, { title, detail })   call when the round is lost (false) or won (true)
+// =============================================================================
+
+// `want`..`max` is the band of techniques a level promises: the hardest move the board asks for
+// lands in that range and nowhere else. Easy keeps the mirrored holes, because a board that solves
+// on singles alone looks fine that way; the harder levels dig single cells, which is what actually
+// forces a pattern into the board.
+const LEVELS = [
+  { name: 'Easy', givens: 44, band: 'singles', want: 0, max: 1, mirror: true },
+  { name: 'Medium', givens: 27, band: 'locked candidates', want: 2, max: 2, tries: 60 },
+  { name: 'Hard', givens: 25, band: 'pairs & triples', want: 3, max: 5, tries: 50 },
+  { name: 'Expert', givens: 25, band: 'wings', want: 6, max: 8, tries: 50 },
+];
+const ALL_DIGITS = 0x1ff;
+const POP = new Uint8Array(512);
+for (let i = 1; i < 512; i++) POP[i] = POP[i >> 1] + (i & 1);
+
+const ROWS = [], COLS = [], BOXES = [];
+for (let i = 0; i < 9; i++) {
+  ROWS.push(Array.from({ length: 9 }, (_, k) => i * 9 + k));
+  COLS.push(Array.from({ length: 9 }, (_, k) => k * 9 + i));
+  BOXES.push(Array.from({ length: 9 }, (_, k) => (((i / 3) | 0) * 3 + ((k / 3) | 0)) * 9 + (i % 3) * 3 + (k % 3)));
+}
+const boxIndex = i => (((i / 9) | 0) / 3 | 0) * 3 + ((i % 9) / 3 | 0);
+
+const readOption = (key, fallback) => { const value = saved.get(key, fallback); return typeof value === 'boolean' ? value : fallback; };
+let flowMode = readOption('flow', true);
+let checkErrors = readOption('check', false);
+let difficulty = 0, grade = '';
+let killer = !FIXED_SEED && saved.get('killer', false) === true;   // the chosen mode
+let cages = [], cageCtx = null;                     // the board's own cages: none on classic and lesson boards
+const levels = () => (killer ? KILLER_LEVELS : LEVELS);
+const bestKey = () => (killer ? 'best:killer:' : 'best:') + difficulty;
+let resumeData = loadSaved();
+let solution = new Int8Array(81), puzzle = new Int8Array(81), values = new Int8Array(81), notes = new Int16Array(81);
+let sel = 0, picked = 0, elapsed = 0, mistakes = 0, notesMode = false, repeatDelay = 0.36, booted = false, shownMistakes = -1;
+let spot = -1, spotFor = 0;   // one random instance of the chosen number, to point the eye at it
+let counted = false;                 // this game is already in the played count
+let hint = null, hintLevel = 0;   // the current hint, and how deep into its three steps we are
+let lesson = null, lessonStep = 0, lessonDone = false, lessonCheered = false;   // a tutorial board, and which of its three steps is showing
+const UNDO_LIMIT = 5;
+const undoStack = [];
+const doneUnits = new Set();
+const cells = [];
+let boardEl, gridEl, padEl, levelsEl, optionsEl, modesEl, notesBtnEl, noticeEl, undoBtnEl, hintLineEl, motes = null;
+
+// --- puzzles ---------------------------------------------------------------
+
+function makeSolution() {
+  const grid = new Int8Array(81);
+  const rows = new Int16Array(9), cols = new Int16Array(9), boxes = new Int16Array(9);
+  const digits = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  function fill(pos) {
+    if (pos === 81) return true;
+    const r = (pos / 9) | 0, c = pos % 9, b = ((r / 3) | 0) * 3 + ((c / 3) | 0);
+    const used = rows[r] | cols[c] | boxes[b];
+    const order = digits.slice();
+    for (let k = 8; k > 0; k--) { const j = Math.floor(random() * (k + 1)); const t = order[k]; order[k] = order[j]; order[j] = t; }
+    for (const d of order) {
+      const bit = 1 << (d - 1);
+      if (used & bit) continue;
+      grid[pos] = d; rows[r] |= bit; cols[c] |= bit; boxes[b] |= bit;
+      if (fill(pos + 1)) return true;
+      grid[pos] = 0; rows[r] &= ~bit; cols[c] &= ~bit; boxes[b] &= ~bit;
+    }
+    return false;
+  }
+  fill(0);
+  return grid;
+}
+
+// How many ways the grid can be finished, stopping at `limit`. Cheap enough to run while digging.
+function countSolutions(grid, limit = 2) {
+  const rows = new Int16Array(9), cols = new Int16Array(9), boxes = new Int16Array(9);
+  for (let i = 0; i < 81; i++) {
+    const d = grid[i];
+    if (!d) continue;
+    const bit = 1 << (d - 1), r = (i / 9) | 0, c = i % 9, b = boxIndex(i);
+    if ((rows[r] | cols[c] | boxes[b]) & bit) return 0;
+    rows[r] |= bit; cols[c] |= bit; boxes[b] |= bit;
+  }
+  let count = 0;
+  function search() {
+    let bestPos = -1, bestMask = 0, bestCount = 10;
+    for (let i = 0; i < 81; i++) {
+      if (grid[i]) continue;
+      const r = (i / 9) | 0, c = i % 9, b = boxIndex(i);
+      const mask = ALL_DIGITS & ~(rows[r] | cols[c] | boxes[b]);
+      const n = POP[mask];
+      if (n === 0) return;
+      if (n < bestCount) { bestCount = n; bestPos = i; bestMask = mask; if (n === 1) break; }
+    }
+    if (bestPos === -1) { count++; return; }
+    const r = (bestPos / 9) | 0, c = bestPos % 9, b = boxIndex(bestPos);
+    let mask = bestMask;
+    while (mask) {
+      const bit = mask & -mask;
+      mask ^= bit;
+      const d = Math.log2(bit) + 1;
+      grid[bestPos] = d; rows[r] |= bit; cols[c] |= bit; boxes[b] |= bit;
+      search();
+      grid[bestPos] = 0; rows[r] &= ~bit; cols[c] &= ~bit; boxes[b] &= ~bit;
+      if (count >= limit) return;
+    }
+  }
+  search();
+  return count;
+}
+
+// Can the grid be finished by the techniques the hints can explain — no branching, no guessing?
+// Mirrors the hint ladder: singles, locked candidates both ways, naked pairs and triples, hidden
+// pairs, X-wing and swordfish. `trace` collects the placements in the order logic forces them.
+function logicSolve(grid, trace, tags) {
+  const g = Int8Array.from(grid);
+  const cands = new Int16Array(81);
+  const bitOf = d => (d ? 1 << (d - 1) : 0);
+
+  function recount() {
+    for (let i = 0; i < 81; i++) {
+      if (g[i]) { cands[i] = 0; continue; }
+      let used = 0;
+      for (const peers of [ROWS[(i / 9) | 0], COLS[i % 9], BOXES[boxIndex(i)]]) for (const j of peers) used |= bitOf(g[j]);
+      cands[i] = ALL_DIGITS & ~used;
+    }
+  }
+
+  // Placing a number takes it out of its peers' notes and leaves every other note alone. That
+  // matters: the notes a pattern crosses out have to survive into the next step, or the solver
+  // forgets them, finds the same pattern again, and is really only a singles solver.
+  function place(pos, d) {
+    g[pos] = d;
+    if (trace) trace.push([pos, d]);
+    for (const peers of [ROWS[(pos / 9) | 0], COLS[pos % 9], BOXES[boxIndex(pos)]]) for (const j of peers) cands[j] &= ~bitOf(d);
+    cands[pos] = 0;
+  }
+
+  const digitsOf = mask => { const out = []; for (let d = 1; d <= 9; d++) if (mask & (1 << (d - 1))) out.push(d); return out; };
+  const sees = (i, j) => i !== j && (((i / 9) | 0) === ((j / 9) | 0) || i % 9 === j % 9 || boxIndex(i) === boxIndex(j));
+
+  // Patterns that only cross notes out. The first one that clears anything counts as a step.
+  let lastElim = '';
+  function eliminate() {
+    const cut = (j, mask) => { cands[j] &= mask; };
+
+    // a box digit trapped on one line
+    for (let b = 0; b < 9; b++) {
+      for (let d = 1; d <= 9; d++) {
+        const m = 1 << (d - 1);
+        if (BOXES[b].some(j => g[j] === d)) continue;
+        const spots = BOXES[b].filter(j => cands[j] & m);
+        if (spots.length < 2) continue;
+        const row = spots.every(j => ((j / 9) | 0) === ((spots[0] / 9) | 0)) ? (spots[0] / 9) | 0 : -1;
+        const col = spots.every(j => (j % 9) === (spots[0] % 9)) ? spots[0] % 9 : -1;
+        const line = row >= 0 ? ROWS[row] : col >= 0 ? COLS[col] : null;
+        if (!line) continue;
+        let cleared = false;
+        for (const j of line) if (boxIndex(j) !== b && (cands[j] & m)) { cut(j, ~m); cleared = true; }
+        if (cleared) { lastElim = 'Locked candidate'; return true; }
+      }
+    }
+
+    // a line digit trapped in one box
+    for (const units of [ROWS, COLS]) {
+      for (let u = 0; u < 9; u++) {
+        for (let d = 1; d <= 9; d++) {
+          const m = 1 << (d - 1);
+          if (units[u].some(j => g[j] === d)) continue;
+          const spots = units[u].filter(j => cands[j] & m);
+          if (spots.length < 2) continue;
+          const b = boxIndex(spots[0]);
+          if (!spots.every(j => boxIndex(j) === b)) continue;
+          let cleared = false;
+          for (const j of BOXES[b]) if (!units[u].includes(j) && (cands[j] & m)) { cut(j, ~m); cleared = true; }
+          if (cleared) { lastElim = 'Locked candidate'; return true; }
+        }
+      }
+    }
+
+    // naked pairs and triples
+    for (const units of [ROWS, COLS, BOXES]) {
+      for (let u = 0; u < 9; u++) {
+        const live = units[u].filter(j => !g[j] && cands[j]);
+        for (const size of [2, 3]) {
+          for (const group of hintCombos(live, size)) {
+            let union = 0;
+            for (const j of group) union |= cands[j];
+            if (POP[union] !== size) continue;
+            let cleared = false;
+            for (const j of live) if (!group.includes(j) && (cands[j] & union)) { cut(j, ~union); cleared = true; }
+            if (cleared) { lastElim = size === 2 ? 'Naked pair' : 'Naked triple'; return true; }
+          }
+        }
+      }
+    }
+
+    // hidden pairs
+    for (const units of [ROWS, COLS, BOXES]) {
+      for (let u = 0; u < 9; u++) {
+        const live = units[u].filter(j => !g[j] && cands[j]);
+        for (let d1 = 1; d1 <= 9; d1++) {
+          for (let d2 = d1 + 1; d2 <= 9; d2++) {
+            const both = (1 << (d1 - 1)) | (1 << (d2 - 1));
+            const spots = live.filter(j => cands[j] & both);
+            if (spots.length !== 2 || !spots.every(j => (cands[j] & both) === both)) continue;
+            let cleared = false;
+            for (const j of spots) if (cands[j] & ~both) { cands[j] &= both; cleared = true; }
+            if (cleared) { lastElim = 'Hidden pair'; return true; }
+          }
+        }
+      }
+    }
+
+    // X-wing and swordfish, which only ever take notes out of the crossing lines
+    const wings = [
+      { units: ROWS, across: COLS, line: j => (j / 9) | 0, acrossIndex: j => j % 9 },
+      { units: COLS, across: ROWS, line: j => j % 9, acrossIndex: j => (j / 9) | 0 },
+    ];
+    for (let d = 1; d <= 9; d++) {
+      const m = 1 << (d - 1);
+      for (const w of wings) {
+        const spots = w.units.map(u => u.filter(j => cands[j] & m));
+        for (let a = 0; a < 9; a++) {
+          if (spots[a].length !== 2) continue;
+          for (let b = a + 1; b < 9; b++) {
+            if (spots[b].length !== 2) continue;
+            if (w.acrossIndex(spots[a][0]) !== w.acrossIndex(spots[b][0]) || w.acrossIndex(spots[a][1]) !== w.acrossIndex(spots[b][1])) continue;
+            let cleared = false;
+            for (const c of [w.acrossIndex(spots[a][0]), w.acrossIndex(spots[a][1])]) {
+              for (const j of w.across[c]) {
+                if (!(cands[j] & m) || w.line(j) === a || w.line(j) === b) continue;
+                cut(j, ~m); cleared = true;
+              }
+            }
+            if (cleared) { lastElim = 'X-wing'; return true; }
+          }
+        }
+        for (const trio of hintCombos([0, 1, 2, 3, 4, 5, 6, 7, 8], 3)) {
+          if (trio.some(u => spots[u].length < 2 || spots[u].length > 3)) continue;
+          const lines = new Set();
+          for (const u of trio) for (const j of spots[u]) lines.add(w.acrossIndex(j));
+          if (lines.size !== 3) continue;
+          let cleared = false;
+          for (const c of lines) {
+            for (const j of w.across[c]) {
+              if (!(cands[j] & m) || trio.includes(w.line(j))) continue;
+              cut(j, ~m); cleared = true;
+            }
+          }
+          if (cleared) { lastElim = 'Swordfish'; return true; }
+        }
+      }
+    }
+
+    // a Y-wing: a two-candidate pivot, and two pincers that each see it, share one of its
+    // candidates, and share the same third number between them
+    for (let pivot = 0; pivot < 81; pivot++) {
+      if (g[pivot] || POP[cands[pivot]] !== 2) continue;
+      const pair = digitsOf(cands[pivot]);
+      const pincers = [];
+      for (let j = 0; j < 81; j++) if (!g[j] && POP[cands[j]] === 2 && sees(pivot, j)) pincers.push(j);
+      for (let p = 0; p < pincers.length; p++) {
+        for (let q = p + 1; q < pincers.length; q++) {
+          const p1 = pincers[p], p2 = pincers[q];
+          if (sees(p1, p2)) continue;                       // the pincers must not see each other
+          const d1 = digitsOf(cands[p1]), d2 = digitsOf(cands[p2]);
+          const shared1 = pair.find(d => d1.includes(d)), shared2 = pair.find(d => d2.includes(d));
+          if (!shared1 || !shared2 || shared1 === shared2) continue;
+          const wing1 = d1.find(d => d !== shared1), wing2 = d2.find(d => d !== shared2);
+          if (wing1 === undefined || wing1 !== wing2) continue;
+          const m = 1 << (wing1 - 1);
+          let cleared = false;
+          for (let j = 0; j < 81; j++) {
+            if (g[j] || !(cands[j] & m) || j === pivot || j === p1 || j === p2) continue;
+            if (!sees(p1, j) || !sees(p2, j)) continue;
+            cut(j, ~m); cleared = true;
+          }
+          if (cleared) { lastElim = 'Y-wing'; return true; }
+        }
+      }
+    }
+    return false;
+  }
+
+  recount();
+  for (let step = 0; step < 400; step++) {
+    let empties = 0;
+    for (let i = 0; i < 81; i++) if (!g[i]) { if (!cands[i]) return false; empties++; }
+    if (!empties) return true;
+
+    // a cell with a single candidate
+    let single = -1;
+    for (let i = 0; i < 81; i++) if (!g[i] && POP[cands[i]] === 1) { single = i; break; }
+    if (single >= 0) {
+      const d = Math.log2(cands[single] & -cands[single]) + 1;
+      place(single, d);
+      tags?.push('Naked single');
+      continue;
+    }
+
+    // a digit with only one home in a unit
+    let hidden = -1, hiddenDigit = 0;
+    for (const units of [ROWS, COLS, BOXES]) {
+      for (let u = 0; u < 9 && hidden < 0; u++) {
+        for (let d = 1; d <= 9 && hidden < 0; d++) {
+          const m = 1 << (d - 1);
+          if (units[u].some(j => g[j] === d)) continue;
+          let spot = -1, count = 0;
+          for (const j of units[u]) if (cands[j] & m) { spot = j; count++; }
+          if (count === 1) { hidden = spot; hiddenDigit = d; }
+        }
+      }
+      if (hidden >= 0) break;
+    }
+    if (hidden >= 0) {
+      place(hidden, hiddenDigit);
+      tags?.push('Hidden single');
+      continue;
+    }
+
+    if (!eliminate()) return false;      // stuck without a guess
+    if (tags) tags.push(lastElim);
+  }
+  return false;
+}
+
+// What does this puzzle actually ask of you? Same ladder as the hints, so the label on the board
+// is the hardest thing you have to spot — not how many clues it happens to have.
+const RANK = ['Naked single', 'Hidden single', 'Locked candidate', 'Naked pair', 'Hidden pair', 'Naked triple', 'X-wing', 'Swordfish', 'Y-wing'];
+function puzzleRank(grid) {
+  const tags = [];
+  if (!logicSolve(grid, null, tags)) return -1;
+  let rank = 0;
+  for (const tag of tags) rank = Math.max(rank, RANK.indexOf(tag));
+  return rank;
+}
+function ratePuzzle(grid) {
+  const rank = puzzleRank(grid);
+  return rank < 0 ? '' : rank <= 1 ? 'singles only' : RANK[rank];
+}
+
+function setGrade() {
+  grade = cages.length ? KILLER_GRADES[killerSolve(cageCtx).tier] : ratePuzzle(puzzle);
+  const el = $('grade');
+  if (el) el.textContent = grade ? `· ${grade}` : '';
+}
+
+// Dig holes in a finished grid, keeping exactly one solution that logic alone can always finish
+// — a puzzle that would need a guess is never handed out. Mirrored holes dig out both halves at
+// once, which is prettier but only ever leaves singles behind, so the harder levels dig one cell
+// at a time.
+function digOnce(givens, mirror) {
+  const sol = makeSolution();
+  const puz = Int8Array.from(sol);
+  const order = Array.from({ length: 81 }, (_, i) => i);
+  for (let k = 80; k > 0; k--) { const j = Math.floor(random() * (k + 1)); const t = order[k]; order[k] = order[j]; order[j] = t; }
+  const target = 81 - givens;
+  let removed = 0;
+  for (const i of order) {
+    if (removed >= target) break;
+    const m = mirror ? 80 - i : i;
+    if (!puz[i] && !puz[m]) continue;
+    const a = puz[i], b = puz[m];
+    puz[i] = 0; puz[m] = 0;
+    if (countSolutions(puz, 2) === 1 && logicSolve(puz)) removed += mirror ? (a ? 1 : 0) + (b ? 1 : 0) : (a ? 1 : 0);
+    else { puz[i] = a; puz[m] = b; }
+  }
+  return { solution: sol, puzzle: puz };
+}
+
+// Deal inside the level's band: dig until a board really needs a technique in range, and if the
+// budget runs out keep the closest one. The grade on the HUD always states what you actually got.
+function makePuzzle(level) {
+  const low = level.want ?? 0, high = level.max ?? RANK.length - 1;
+  const tries = level.tries ?? 14;
+  let best = null, bestScore = -Infinity;
+  for (let attempt = 0; attempt < tries; attempt++) {
+    const built = digOnce(level.givens, !!level.mirror);
+    const rank = puzzleRank(built.puzzle);
+    const inside = rank >= low && rank <= high;
+    const score = inside ? 100 - rank : -Math.abs(rank - low) - (rank > high ? 0.5 : 0);
+    if (score > bestScore) { best = built; bestScore = score; }
+    if (inside) break;
+  }
+  return best;
+}
+
+// --- killer:begin ----------------------------------------------------------
+// Killer sudoku: no givens, only cages with a sum, no digit twice in a cage. A puzzle is dealt
+// only when the deduction-only solver below finishes it, which proves the answer is the only one.
+// Cages are [{ cells, sum }]. The same solver generates, grades and hints.
+const KILLER_LEVELS = [
+  { name: 'Easy', band: 'small cages', want: 0, max: 0, size: 3, singles: 12 },
+  { name: 'Medium', band: 'locked candidates', want: 1, max: 1, size: 4, singles: 6 },
+  { name: 'Hard', band: 'pairs & triples', want: 2, max: 2, size: 4, singles: 4, tries: 20 },
+  { name: 'Expert', band: 'big cages', want: 2, max: 3, size: 5, singles: 2 },
+];
+const KILLER_GRADES = ['sums & singles', 'locked candidates', 'pairs & triples', 'rows of 45'];
+const DIGIT = new Uint8Array(512);   // the highest digit in a mask
+for (let i = 1; i < 512; i++) DIGIT[i] = 1 + (i > 1 ? DIGIT[i >> 1] : 0);
+const maskDigits = mask => [1, 2, 3, 4, 5, 6, 7, 8, 9].filter(d => mask & (1 << (d - 1)));
+
+// Everything about one set of cages that does not change while solving it.
+function killerContext(cages) {
+  const cageOf = new Int8Array(81).fill(-1);
+  cages.forEach((cage, k) => { for (const i of cage.cells) cageOf[i] = k; });
+  const houses = [
+    ...ROWS.map((cells, u) => ({ cells, name: `row ${u + 1}` })),
+    ...COLS.map((cells, u) => ({ cells, name: `column ${u + 1}` })),
+    ...BOXES.map((cells, u) => ({ cells, name: `box ${u + 1}` })),
+  ];
+  // apart[i * 81 + j]: the two cells can never hold the same digit
+  const apart = new Uint8Array(81 * 81);
+  for (const { cells } of [...houses, ...cages]) for (const i of cells) for (const j of cells) if (i !== j) apart[i * 81 + j] = 1;
+
+  const groups = cages.map(cage => ({ cells: cage.cells, total: cage.sum, tier: 0, cage: true }));
+  // The rule of 45: what the whole cages inside an area leave over (innies), and what the cages
+  // reaching into it stick out by (outies).
+  const span = (cells, name, houseCount, tier, limit) => {
+    const area = new Set(cells), inside = new Set(), outer = new Set();
+    let insideSum = 0, touchSum = 0;
+    for (const cage of cages) {
+      const within = cage.cells.filter(i => area.has(i)).length;
+      if (!within) continue;
+      touchSum += cage.sum;
+      if (within === cage.cells.length) { insideSum += cage.sum; for (const i of cage.cells) inside.add(i); }
+      else for (const i of cage.cells) if (!area.has(i)) outer.add(i);
+    }
+    const inner = cells.filter(i => !inside.has(i));
+    if (inner.length && inner.length <= limit) groups.push({ cells: inner, total: 45 * houseCount - insideSum, tier, name, area: cells });
+    if (outer.size && outer.size <= Math.min(limit, 4)) groups.push({ cells: [...outer], total: touchSum - 45 * houseCount, tier, name, area: cells });
+  };
+  for (const house of houses) span(house.cells, house.name, 1, 0, 5);
+  for (const [units, kind] of [[ROWS, 'rows'], [COLS, 'columns']]) {
+    for (let n = 2; n <= 4; n++) {
+      for (let a = 0; a + n <= 9; a++) span(units.slice(a, a + n).flat(), `${kind} ${a + 1}–${a + n}`, n, 3, 4);
+    }
+  }
+  return { cages, cageOf, apart, houses, groups, memo: new Map() };
+}
+
+// Which candidates of a group of cells with a known total are still part of some way to make it?
+// `must` is the digits every one of those ways uses.
+function sumSupport(apart, cells, total, cands) {
+  const n = cells.length, order = cells.map((_, k) => k).sort((a, b) => POP[cands[cells[a]]] - POP[cands[cells[b]]]);
+  const low = new Array(n + 1).fill(0), high = new Array(n + 1).fill(0);
+  for (let k = n - 1; k >= 0; k--) {
+    const mask = cands[cells[order[k]]];
+    low[k] = low[k + 1] + (mask ? DIGIT[mask & -mask] : 99);
+    high[k] = high[k + 1] + DIGIT[mask];
+  }
+  const support = new Array(n).fill(0), chosen = new Array(n).fill(0);
+  let must = ALL_DIGITS;
+  (function walk(k, left, used) {
+    if (k === n) {
+      if (left) return;
+      for (let m = 0; m < n; m++) support[order[m]] |= chosen[m];
+      must &= used;
+      return;
+    }
+    if (left < low[k] || left > high[k]) return;
+    const cell = cells[order[k]];
+    for (let mask = cands[cell]; mask; mask &= mask - 1) {
+      const bit = mask & -mask;
+      let clash = false;
+      for (let m = 0; m < k && !clash; m++) clash = chosen[m] === bit && apart[cell * 81 + cells[order[m]]] === 1;
+      if (clash) continue;
+      chosen[k] = bit;
+      walk(k + 1, left - DIGIT[bit], used | bit);
+    }
+  })(0, total, 0);
+  return { support, must };
+}
+
+// The next thing logic can do on this board, easiest first, or null when stuck. A step either
+// places a digit ({ cell, digit }) or crosses candidates out ({ elim: [[cell, mask]] }).
+function killerStep(ctx, g, cands, maxTier = 3) {
+  for (let i = 0; i < 81; i++) {
+    if (!g[i] && POP[cands[i]] === 1) return { tier: 0, tag: 'naked', cell: i, digit: DIGIT[cands[i]], region: BOXES[boxIndex(i)] };
+  }
+  for (const house of ctx.houses) {
+    let once = 0, twice = 0;
+    for (const i of house.cells) if (!g[i]) { twice |= once & cands[i]; once |= cands[i]; }
+    const only = once & ~twice;
+    if (only) {
+      const bit = only & -only, cell = house.cells.find(i => !g[i] && (cands[i] & bit));
+      return { tier: 0, tag: 'hidden', cell, digit: DIGIT[bit], region: house.cells, name: house.name };
+    }
+  }
+
+  // a group's answer only changes when its own cells do, so it is kept between steps
+  const support = group => {
+    let key = '';
+    for (const i of group.cells) key += `${g[i]}.${cands[i]},`;
+    let found = ctx.memo.get(group);
+    if (found?.key !== key) {
+      const open = group.cells.filter(i => !g[i]);
+      const total = group.cells.reduce((sum, i) => sum - g[i], group.total);
+      // a digit already placed in the group is out of the others through their candidates
+      found = { key, open, total, ...sumSupport(ctx.apart, open, total, cands) };
+      ctx.memo.set(group, found);
+    }
+    return found;
+  };
+  const trim = (group, tier) => {
+    const { open, total, support: keep } = support(group);
+    const elim = [];
+    for (let k = 0; k < open.length; k++) if (cands[open[k]] & ~keep[k]) elim.push([open[k], cands[open[k]] & ~keep[k]]);
+    return elim.length ? { tier, tag: group.cage ? 'cage' : '45', elim, group, total, cells: open, region: group.area ?? group.cells, name: group.name } : null;
+  };
+  // cage combinations first, then the rule of 45 on one house
+  for (const group of ctx.groups) {
+    if (group.tier || !group.cells.some(i => !g[i])) continue;
+    const step = trim(group, 0);
+    if (step) return step;
+  }
+  if (maxTier < 1) return null;
+
+  // locked candidates: a digit a house, or a cage, must put somewhere inside another one
+  const confine = (spots, bit) => {
+    const elim = [];
+    for (let j = 0; j < 81; j++) {
+      if (g[j] || !(cands[j] & bit) || spots.includes(j)) continue;
+      if (spots.every(i => ctx.apart[j * 81 + i])) elim.push([j, bit]);
+    }
+    return elim;
+  };
+  for (const house of ctx.houses) {
+    for (let bit = 1; bit < 512; bit <<= 1) {
+      const spots = house.cells.filter(i => !g[i] && (cands[i] & bit));
+      if (spots.length < 2 || spots.length > 3) continue;
+      const elim = confine(spots, bit);
+      if (elim.length) return { tier: 1, tag: 'locked', digit: DIGIT[bit], elim, cells: spots, region: house.cells, name: house.name };
+    }
+  }
+  for (const cage of ctx.groups) {
+    if (!cage.cage) continue;
+    const { open, must } = support(cage);
+    if (!open.length) continue;
+    for (let mask = must; mask; mask &= mask - 1) {
+      const bit = mask & -mask, spots = open.filter(i => cands[i] & bit);
+      if (!spots.length) continue;
+      const elim = confine(spots, bit);
+      if (elim.length) return { tier: 1, tag: 'must', digit: DIGIT[bit], elim, cells: spots, region: cage.cells, total: cage.total };
+    }
+  }
+  if (maxTier < 2) return null;
+
+  // naked and hidden pairs and triples, in houses and in cages
+  const units = [...ctx.houses, ...ctx.cages];
+  for (const size of [2, 3]) {
+    for (const unit of units) {
+      const live = unit.cells.filter(i => !g[i]);
+      if (live.length <= size) continue;
+      for (const group of hintCombos(live, size)) {
+        const union = group.reduce((m, i) => m | cands[i], 0);
+        if (POP[union] !== size) continue;
+        const elim = live.filter(i => !group.includes(i) && (cands[i] & union)).map(i => [i, cands[i] & union]);
+        if (elim.length) return { tier: 2, tag: 'naked-set', digits: maskDigits(union), elim, cells: group, region: unit.cells, name: unit.name ?? 'cage' };
+      }
+    }
+  }
+  for (const house of ctx.houses) {
+    const live = house.cells.filter(i => !g[i]);
+    for (const size of [2, 3]) {
+      if (live.length <= size) continue;
+      const open = live.reduce((m, i) => m | cands[i], 0);
+      for (const digits of hintCombos(maskDigits(open), size)) {
+        const mask = digits.reduce((m, d) => m | (1 << (d - 1)), 0);
+        const spots = live.filter(i => cands[i] & mask);
+        if (spots.length !== size) continue;
+        const elim = spots.filter(i => cands[i] & ~mask).map(i => [i, cands[i] & ~mask]);
+        if (elim.length) return { tier: 2, tag: 'hidden-set', digits, elim, cells: spots, region: house.cells, name: house.name };
+      }
+    }
+  }
+  if (maxTier < 3) return null;
+
+  // the rule of 45 across several rows or columns
+  for (const group of ctx.groups) {
+    if (group.tier !== 3 || !group.cells.some(i => !g[i])) continue;
+    const step = trim(group, 3);
+    if (step) return step;
+  }
+  return null;
+}
+
+// Solve by logic alone. `tier` is the hardest rung that was needed.
+function killerSolve(ctx, maxTier = 3) {
+  const g = new Int8Array(81), cands = new Int16Array(81).fill(ALL_DIGITS);
+  let tier = 0, left = 81;
+  while (left) {
+    const step = killerStep(ctx, g, cands, maxTier);
+    if (!step) break;
+    tier = Math.max(tier, step.tier);
+    if (step.elim) {
+      for (const [i, mask] of step.elim) cands[i] &= ~mask;
+    } else {
+      const bit = 1 << (step.digit - 1);
+      g[step.cell] = step.digit; cands[step.cell] = 0; left--;
+      for (let j = 0; j < 81; j++) if (ctx.apart[step.cell * 81 + j]) cands[j] &= ~bit;
+    }
+    if (g.some((d, i) => !d && !cands[i])) break;
+  }
+  return { solved: left === 0, tier, values: g };
+}
+
+function shuffled(list) {
+  const out = list.slice();
+  for (let k = out.length - 1; k > 0; k--) { const j = Math.floor(random() * (k + 1)); const t = out[k]; out[k] = out[j]; out[j] = t; }
+  return out;
+}
+const touching = i => [i >= 9 ? i - 9 : -1, i < 72 ? i + 9 : -1, i % 9 ? i - 1 : -1, i % 9 < 8 ? i + 1 : -1].filter(j => j >= 0);
+const cageFrom = (sol, cells) => ({ cells: cells.slice().sort((a, b) => a - b), sum: cells.reduce((sum, i) => sum + sol[i], 0) });
+
+// Cut a finished grid into connected cages of up to `size` cells with no digit twice.
+function growCages(sol, size) {
+  const taken = new Uint8Array(81), cages = [];
+  for (const start of shuffled(Array.from({ length: 81 }, (_, i) => i))) {
+    if (taken[start]) continue;
+    const cells = [start], target = 2 + Math.floor(random() * (size - 1));
+    taken[start] = 1;
+    while (cells.length < target) {
+      const next = cells.flatMap(touching).filter(j => !taken[j] && !cells.some(i => sol[i] === sol[j]));
+      if (!next.length) break;
+      const j = next[Math.floor(random() * next.length)];
+      cells.push(j); taken[j] = 1;
+    }
+    cages.push(cageFrom(sol, cells));
+  }
+  return cages;
+}
+
+// Cut one cage into two connected parts; `whole` parts of one cell only when `allowSingle`.
+function splitCage(cells, allowSingle) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const min = allowSingle ? 1 : 2;
+    const size = min + Math.floor(random() * (cells.length - 2 * min + 1));
+    const part = [cells[Math.floor(random() * cells.length)]];
+    while (part.length < size) {
+      const next = part.flatMap(touching).filter(j => cells.includes(j) && !part.includes(j));
+      if (!next.length) break;
+      part.push(next[Math.floor(random() * next.length)]);
+    }
+    const rest = cells.filter(i => !part.includes(i));
+    const reached = [rest[0]];
+    for (let k = 0; k < reached.length; k++) for (const j of touching(reached[k])) if (rest.includes(j) && !reached.includes(j)) reached.push(j);
+    if (part.length === size && reached.length === rest.length) return [part, rest];
+  }
+  return null;
+}
+
+// Grow cages, and while logic is stuck cut an unfinished cage in two. Start over on a new grid
+// when nothing is left to cut without giving too many digits away.
+function digKiller(level) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const sol = makeSolution();
+    const cages = growCages(sol, level.size);
+    let singles = cages.filter(c => c.cells.length === 1).length;
+    while (singles <= level.singles) {
+      const result = killerSolve(killerContext(cages), level.max);
+      if (result.solved) return toughen({ solution: sol, puzzle: new Int8Array(81), cages, rank: result.tier }, level);
+      const stuck = shuffled(cages.filter(c => c.cells.length > 1 && c.cells.some(i => !result.values[i])))
+        .sort((a, b) => b.cells.length - a.cells.length);
+      let cut = false;
+      for (const cage of stuck) {
+        const allowSingle = cage.cells.length < 4;
+        if (allowSingle && singles >= level.singles) continue;
+        const parts = splitCage(cage.cells, allowSingle);
+        if (!parts) continue;
+        cages.splice(cages.indexOf(cage), 1, ...parts.map(p => cageFrom(sol, p)));
+        singles += parts.filter(p => p.length === 1).length;
+        cut = true;
+        break;
+      }
+      if (!cut) break;
+    }
+  }
+  return null;
+}
+
+// The killer form of digging: join neighbouring cages, for as long as logic still finishes the
+// board, until it asks for the level's technique.
+function toughen(built, level, budget = 40) {
+  const { solution: sol } = built;
+  for (let attempt = 0; attempt < budget && built.rank < level.want; attempt++) {
+    const cage = built.cages[Math.floor(random() * built.cages.length)];
+    const near = built.cages.filter(other => other !== cage && cage.cells.length + other.cells.length <= level.size
+      && other.cells.some(j => cage.cells.some(i => touching(i).includes(j)))
+      && other.cells.every(j => cage.cells.every(i => sol[i] !== sol[j])));
+    if (!near.length) continue;
+    const other = near[Math.floor(random() * near.length)];
+    const cages = built.cages.filter(c => c !== cage && c !== other);
+    cages.push(cageFrom(sol, [...cage.cells, ...other.cells]));
+    const result = killerSolve(killerContext(cages), level.max);
+    if (result.solved) built = { ...built, cages, rank: result.tier };
+  }
+  return built;
+}
+
+// Deal inside the level's band, like makePuzzle: keep the hardest board found if none lands in it.
+function makeKiller(level, tries = level.tries ?? 12) {
+  let best = null;
+  for (let attempt = 0; attempt < tries || !best; attempt++) {
+    const built = digKiller(level);
+    if (!built) continue;
+    if (!best || built.rank > best.rank) best = built;
+    if (best.rank >= level.want) break;
+  }
+  return best;
+}
+// --- killer:end ------------------------------------------------------------
+
+// --- modes -----------------------------------------------------------------
+
+function setCages(list) {
+  cages = list;
+  cageCtx = list.length ? killerContext(list) : null;
+}
+const cageMates = i => (cageCtx && cageCtx.cageOf[i] >= 0 ? cages[cageCtx.cageOf[i]].cells : []);
+// every cell that may not hold the same digit as i
+const peerLists = i => [ROWS[(i / 9) | 0], COLS[i % 9], BOXES[boxIndex(i)], cageMates(i)];
+
+// Cages that are whole, well formed and finishable by logic.
+function validCages(list) {
+  if (!Array.isArray(list)) return false;
+  const all = list.flatMap(c => (Array.isArray(c?.cells) ? c.cells : [null]));
+  if (all.length !== 81 || new Set(all).size !== 81 || !all.every(i => Number.isInteger(i) && i >= 0 && i < 81)) return false;
+  if (!list.every(c => Number.isInteger(c.sum) && c.cells.length <= 9)) return false;
+  return killerSolve(killerContext(list)).solved;
+}
+
+function deal() {
+  const built = killer ? makeKiller(KILLER_LEVELS[difficulty]) : makePuzzle(LEVELS[difficulty]);
+  solution = built.solution;
+  puzzle = built.puzzle;
+  setCages(built.cages ?? []);
+}
+
+function paintCages() {
+  gridEl.classList.toggle('killer', cages.length > 0);
+  for (let i = 0; i < 81; i++) {
+    const { cage, sum } = cells[i];
+    const mates = cageMates(i);
+    const sides = { top: i >= 9 ? i - 9 : -1, right: i % 9 < 8 ? i + 1 : -1, bottom: i < 72 ? i + 9 : -1, left: i % 9 ? i - 1 : -1 };
+    for (const [side, j] of Object.entries(sides)) {
+      const open = mates.includes(j);
+      cage.style[side] = open ? '0' : '3px';
+      cage.style[`border-${side}-width`] = open ? '0' : '1px';
+    }
+    sum.textContent = mates[0] === i ? String(cages[cageCtx.cageOf[i]].sum) : '';
+  }
+}
+
+// --- stats:begin -----------------------------------------------------------
+// Counts and streaks, kept apart from the page so test.mjs can run them. Best times are not here:
+// they stay in the best:* keys the game has always written.
+//   played  a dealt game, counted once, at its first number or note
+//   won     a solved game
+//   streak  days in a row with at least one win, by the local calendar
+// The average is over the wins counted here.
+
+const dayKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+// Whole calendar days, counted in UTC so that a 23 or 25 hour day is still one day.
+function dayNumber(key) {
+  const [y, m, d] = String(key).split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / 86400000;
+}
+
+// Whatever was stored, or nothing at all, becomes a well formed record.
+function readStats(raw) {
+  const count = v => (Number.isFinite(v) && v > 0 ? v : 0);
+  const groups = {};
+  for (const [key, g] of Object.entries(raw?.groups ?? {})) groups[key] = { played: count(g?.played), won: count(g?.won), time: count(g?.time) };
+  const last = /^\d{4}-\d\d-\d\d$/.test(raw?.streak?.last) ? raw.streak.last : null;
+  const current = last ? count(raw.streak.current) : 0;
+  return { v: 1, groups, streak: { current, longest: Math.max(current, count(raw?.streak?.longest)), last } };
+}
+
+const groupKey = (killer, level) => `${killer ? 'killer' : 'classic'}:${level}`;
+const groupOf = (stats, key) => (stats.groups[key] ??= { played: 0, won: 0, time: 0 });
+
+function recordPlayed(stats, key) {
+  groupOf(stats, key).played++;
+  return stats;
+}
+
+function recordWin(stats, key, seconds, today) {
+  const group = groupOf(stats, key);
+  group.won++;
+  group.time += seconds;
+  const streak = stats.streak;
+  const gap = streak.last === null ? Infinity : dayNumber(today) - dayNumber(streak.last);
+  if (gap > 0) {                       // a second win on a day, or a clock set back, changes nothing
+    streak.current = gap === 1 ? streak.current + 1 : 1;
+    streak.last = today;
+    streak.longest = Math.max(streak.longest, streak.current);
+  }
+  return stats;
+}
+
+// A streak is alive until a whole day has passed without a win.
+const currentStreak = (stats, today) => (stats.streak.last !== null && dayNumber(today) - dayNumber(stats.streak.last) <= 1 ? stats.streak.current : 0);
+
+// --- stats:end -------------------------------------------------------------
+
+// --- saving ----------------------------------------------------------------
+
+function loadSaved() {
+  if (FIXED_SEED) return null;
+  const s = saved.get('state', null);
+  if (!s || !Array.isArray(s.values) || s.values.length !== 81) return null;
+  if (!Array.isArray(s.puzzle) || s.puzzle.length !== 81 || !Array.isArray(s.solution) || s.solution.length !== 81) return null;
+  if (s.values.every((value, i) => value === s.solution[i])) return null;   // already won
+  return s;
+}
+
+function persist() {
+  if (FIXED_SEED || !booted || lesson || state === 'won') return;   // a solved board is not one to resume
+  saved.set('state', {
+    difficulty, elapsed, mistakes, sel, counted, killer: cages.length > 0, cages,
+    puzzle: Array.from(puzzle), solution: Array.from(solution), values: Array.from(values), notes: Array.from(notes),
+  });
+}
+
+// --- the board -------------------------------------------------------------
+
+let backdrop = null;
+
+function paintBackdrop() {
+  const light = colors.mode === 'light';
+  scene.background.set(colors.background);
+  scene.fog.color.set(colors.background);
+  hemisphere.groundColor.set(colors.background);
+  hemisphere.intensity = light ? 0.7 : 0.9;
+  sun.intensity = light ? 1.2 : 1.5;
+  backdrop.floor.color.set(colors.background);
+  backdrop.shadows.opacity = light ? 0.12 : 0.28;
+  backdrop.grid.color.set(colors.muted);
+  backdrop.grid.opacity = light ? 0.35 : 0.22;
+  backdrop.tiles.color.set(colors.muted);
+  backdrop.tiles.emissive.set(colors.accent);
+  backdrop.tiles.emissiveIntensity = light ? 0 : 0.3;
+}
+
+function setTheme(value) {
+  cream = value;
+  saved.set('theme', cream ? 'cream' : 'dark');
+  applyColors();
+  paintBackdrop();
+  refreshOptions();
+}
+
+function toggleSound() {
+  _muted = !_muted;
+  saved.set('muted', _muted);
+  refreshOptions();
+}
+
+function build() {
+  // A quiet backdrop: a lit floor, a faint grid, and a slow ring of tiles around the board.
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(140, 140), new THREE.MeshBasicMaterial());
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
+
+  const shadows = new THREE.Mesh(floor.geometry, new THREE.ShadowMaterial());
+  shadows.rotation.x = -Math.PI / 2;
+  shadows.position.y = 0.005;
+  shadows.receiveShadow = true;
+  scene.add(shadows);
+
+  const grid = new THREE.GridHelper(120, 60, '#ffffff', '#ffffff');
+  grid.position.y = 0.02;
+  grid.material.transparent = true;
+  scene.add(grid);
+
+  const tileGeometry = new THREE.BoxGeometry(1, 1, 1);
+  const tileMaterial = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.1 });
+  motes = new THREE.InstancedMesh(tileGeometry, tileMaterial, 40);
+  backdrop = { floor: floor.material, shadows: shadows.material, grid: grid.material, tiles: tileMaterial };
+  paintBackdrop();
+  motes.castShadow = true;
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < 40; i++) {
+    const angle = (i / 40) * Math.PI * 2 + random() * 0.35;
+    const radius = 13 + random() * 11;
+    const size = 0.3 + random() * 0.7;
+    dummy.position.set(Math.cos(angle) * radius, 1.1 + random() * 4.8, Math.sin(angle) * radius);
+    dummy.scale.set(size, size, size);
+    dummy.rotation.set(random() * 3, random() * 3, random() * 3);
+    dummy.updateMatrix();
+    motes.setMatrixAt(i, dummy.matrix);
+  }
+  motes.instanceMatrix.needsUpdate = true;
+  scene.add(motes);
+
+  // The board itself is DOM: crisp digits, instant highlighting, and a pad for the mouse.
+  boardEl = $('board'); gridEl = $('grid'); padEl = $('pad'); levelsEl = $('levels'); optionsEl = $('options'); modesEl = $('modes'); notesBtnEl = $('notes-btn'); noticeEl = $('notice'); undoBtnEl = $('undo-btn'); hintLineEl = $('hintline');
+  for (let i = 0; i < 81; i++) {
+    const root = document.createElement('div');
+    root.className = 'cell';
+    const c = i % 9, r = (i / 9) | 0;
+    if (c % 3 === 2 && c !== 8) root.classList.add('er');
+    if (r % 3 === 2 && r !== 8) root.classList.add('eb');
+    root.dataset.i = String(i);
+    const val = document.createElement('span');
+    val.className = 'val';
+    const noteEl = document.createElement('div');
+    noteEl.className = 'notes';
+    const noteSpans = [];
+    for (let d = 0; d < 9; d++) { const span = document.createElement('span'); noteEl.append(span); noteSpans.push(span); }
+    const cage = document.createElement('div');
+    cage.className = 'cage';
+    const sum = document.createElement('span');
+    sum.className = 'sum';
+    cage.append(sum);
+    root.append(val, noteEl, cage);
+    gridEl.append(root);
+    cells.push({ root, val, notes: noteSpans, cage, sum, base: root.className });
+  }
+
+  gridEl.addEventListener('pointerdown', event => {
+    const cell = event.target.closest('.cell');
+    if (!cell || state !== 'playing') return;
+    event.preventDefault();
+    sel = Number(cell.dataset.i);
+    if (event.button === 2) {
+      eraseCell();
+    } else if (flowMode) placeAtCursor();
+    render();
+    persist();
+  });
+  gridEl.addEventListener('contextmenu', event => event.preventDefault());
+  padEl.addEventListener('pointerdown', event => {
+    const button = event.target.closest('button');
+    if (!button || state !== 'playing') return;
+    event.preventDefault();
+    if (button.dataset.digit) {
+      if (flowMode) pickDigit(Number(button.dataset.digit));
+      else enterDigit(Number(button.dataset.digit));
+    } else if (button.dataset.act === 'erase') eraseCell();
+    else if (button.dataset.act === 'notes') toggleNotes();
+  });
+  $('kinds').addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    event.preventDefault();
+    setKind(button.dataset.kind === 'killer');
+  });
+  // In a round the buttons answer on press. On the screens they answer on click, so a finger can scroll past.
+  for (const container of [optionsEl, $('pause-options'), modesEl, $('roundbtns'), $('lessonbtns')]) {
+    container.addEventListener(container.classList.contains('options') ? 'click' : 'pointerdown', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      event.preventDefault();
+      if (button.dataset.option === 'flow') setFlow(!flowMode);
+      else if (button.dataset.option === 'check') setCheck(!checkErrors);
+      else if (button.dataset.option === 'theme') setTheme(!cream);
+      else if (button.dataset.option === 'sound') toggleSound();
+      else if (button.dataset.act === 'undo') undoMove();
+      else if (button.dataset.act === 'hint') requestHint();
+      else if (button.dataset.newkind !== undefined) {
+        pickKiller = !pickKiller;
+        paintNewPick();
+        clearTimeout(pickTimer);
+        pickTimer = setTimeout(closeNewPick, PICK_MS);
+      }
+      else if (button.dataset.newlevel !== undefined) {
+        const level = Number(button.dataset.newlevel);
+        const kind = pickKiller;
+        closeNewPick();
+        if (kind !== killer) setKind(kind);
+        if (level !== difficulty) setDifficulty(level);     // choosing a level is the confirmation
+        newPuzzle();
+      }
+      else if (button.dataset.act === 'reset') {
+        if (!armRound('reset')) return;                     // first click only arms the button
+        resetBoard();
+        disarmRound();
+      }
+      else if (button.dataset.act === 'new') toggleNewPick();
+      else if (button.dataset.act === 'lnext') advanceLesson(1);
+      else if (button.dataset.act === 'lprev') advanceLesson(-1);
+      else if (button.dataset.act === 'lmenu') endLesson('learn');
+      else if (button.dataset.act === 'lexit') endLesson('back');
+    });
+  }
+  levelsEl.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    event.preventDefault();
+    setDifficulty(Number(button.dataset.level));
+    if (state === 'title' || state === 'over' || state === 'won') startRound();
+  });
+  const lessonList = $('lesson-list');
+  LESSONS.forEach((item, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = `<span><span class="num">${index + 1}</span> ${item.name}</span><span class="why">${item.blurb}</span>`;
+    button.addEventListener('click', () => startLesson(index));
+    lessonList.append(button);
+  });
+  const drillList = $('drill-list');
+  for (const [tech, positions] of Object.entries(DRILLS)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = `<span><span class="num">◆</span> ${tech}</span><span class="why">${positions.length} positions</span>`;
+    button.addEventListener('click', () => startDrill(tech));
+    drillList.append(button);
+  }
+
+  // One button per level, built from LEVELS: the title and the new-puzzle picker cannot drift.
+  // A button says what the level asks you to spot, not just how many clues it digs to.
+  for (const [target, key] of [[levelsEl, 'level'], [$('new-pick'), 'newlevel']]) {
+    target.replaceChildren(...LEVELS.map((level, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset[key] = String(index);
+      button.innerHTML = `${level.name}<span class="band"></span>`;
+      return button;
+    }));
+  }
+  const kindButton = document.createElement('button');
+  kindButton.type = 'button';
+  kindButton.dataset.newkind = '';
+  $('new-pick').prepend(kindButton);
+  paintBands(levelsEl, killer);
+
+  $('learn-open').addEventListener('click', openLearn);
+  $('learn-back').addEventListener('click', closeLearn);
+  $('learn-paused').addEventListener('click', openLearn);
+  for (const button of document.querySelectorAll('[data-stats]')) button.addEventListener('click', openStats);
+  $('stats-close').addEventListener('click', () => show(_statsFrom));
+  $('menu-btn').addEventListener('click', () => { if (state === 'playing') show('paused'); });
+  $('resume-btn').addEventListener('click', () => show('playing'));
+  $('again-btn').addEventListener('click', startRound);
+  $('menu-over').addEventListener('click', () => show('title'));
+  $('help').addEventListener('click', () => show(_helpFrom));
+  // A phone may drop a hidden page without warning; keep the clock as well as the last move.
+  const keep = () => { if (state === 'playing' || state === 'paused') persist(); };
+  addEventListener('pagehide', keep);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) keep(); });
+  document.addEventListener('click', _unlockSound);
+
+  // Digits are the game's own keys, so they are read here rather than through ACTIONS.
+  addEventListener('keydown', event => {
+    if (event.repeat || state !== 'playing') return;
+    if (event.code === 'KeyZ' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); undoMove(); return; }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;   // browser shortcuts (Ctrl+R, Ctrl+Shift+R, Ctrl+F, Ctrl+C, Ctrl+1..9) are not ours
+    if (event.code === 'KeyF') { event.preventDefault(); setFlow(!flowMode); return; }
+    if (event.code === 'KeyC') { event.preventDefault(); setCheck(!checkErrors); return; }
+    if (event.code === 'KeyR') { event.preventDefault(); if (lesson) return; const kind = event.shiftKey ? 'deal' : 'reset'; if (!armRound(kind)) return; disarmRound(); if (kind === 'deal') newPuzzle(); else resetBoard(); return; }
+    const match = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
+    if (!match) return;
+    event.preventDefault();
+    if (flowMode) pickDigit(Number(match[1]));
+    else enterDigit(Number(match[1]));
+  });
+
+  if (resumeData) {
+    difficulty = Math.min(LEVELS.length - 1, Math.max(0, Number(resumeData.difficulty) | 0));
+    killer = resumeData.killer === true;
+  }
+  refreshKind();
+  refreshLevels();
+  refreshOptions();
+  refreshBest();
+}
+
+function resized() {
+  fitCamera(34, 34, { tilt: 0.95, target: [0, 2, 0], margin: 0.95 });
+}
+
+// --- rounds ----------------------------------------------------------------
+
+function reset() {
+  const boot = !booted;
+  booted = true;
+  notesMode = flowMode;
+  picked = 0;
+  repeatDelay = 0.36;
+  doneUnits.clear();
+  undoStack.length = 0;
+  hint = null; hintLevel = 0;
+  if (resumeData) {
+    // A round saved by an older generator may need a guess to finish; let it go and deal fresh.
+    const puz = Int8Array.from(resumeData.puzzle);
+    const playable = resumeData.killer === true
+      ? validCages(resumeData.cages)
+      : countSolutions(Int8Array.from(puz), 2) === 1 && logicSolve(puz);
+    if (playable) {
+      applySaved(resumeData);
+      resumeData = null;
+      if (state === 'title') show('playing');
+      return;
+    }
+    resumeData = null;
+  }
+  if (boot) { refreshBest(); render(); return; }   // nothing to build behind the title screen
+  deal();
+  counted = false;
+  values = Int8Array.from(puzzle);
+  notes = new Int16Array(81);
+  elapsed = 0; mistakes = 0; score = 0;
+  sel = 40;
+  for (let i = 0; i < 81; i++) if (!puzzle[i]) { sel = i; break; }
+  refreshBest();
+  setGrade();
+  render();
+  saved.remove('state');
+}
+
+function applySaved(s) {
+  difficulty = Math.min(LEVELS.length - 1, Math.max(0, Number(s.difficulty) | 0));
+  killer = s.killer === true;
+  setCages(killer ? s.cages : []);
+  puzzle = Int8Array.from(s.puzzle);
+  solution = Int8Array.from(s.solution);
+  values = Int8Array.from(s.values);
+  notes = Array.isArray(s.notes) && s.notes.length === 81 ? Int16Array.from(s.notes) : new Int16Array(81);
+  elapsed = Math.max(0, Number(s.elapsed) || 0);
+  mistakes = Math.max(0, Number(s.mistakes) || 0);
+  sel = Math.min(80, Math.max(0, Number(s.sel) || 0));
+  score = elapsed;
+  counted = s.counted === true;
+  rebuildDoneUnits();
+  refreshKind();
+  refreshLevels();
+  refreshBest();
+  setGrade();
+  render();
+}
+
+// Reset wipes your entries and keeps the puzzle; New deals a fresh one. Both ask for a second click
+// on the buttons, so a stray click can never throw a round away.
+function resetBoard() {
+  if (state !== 'playing') return;
+  values = Int8Array.from(puzzle);
+  notes = new Int16Array(81);
+  freshStart();
+}
+
+function newPuzzle() {
+  if (state !== 'playing') return;
+  deal();
+  counted = false;
+  values = Int8Array.from(puzzle);
+  notes = new Int16Array(81);
+  setGrade();
+  freshStart();
+}
+
+function freshStart() {
+  disarmRound();
+  closeNewPick();
+  hint = null; hintLevel = 0;
+  undoStack.length = 0;
+  doneUnits.clear();
+  picked = 0;
+  notesMode = flowMode;
+  elapsed = 0; mistakes = 0; score = 0;
+  spot = -1; spotFor = -1;
+  shownMistakes = -1;
+  sel = 40;
+  for (let i = 0; i < 81; i++) if (!puzzle[i]) { sel = i; break; }
+  refreshBest();
+  render();
+  persist();
+  sound(430, 0.12, 'triangle', 320, 0.05);
+}
+
+let armedKind = '', armedTimer = 0, pickTimer = 0;
+const ARMED_MS = 3000, PICK_MS = 4000;
+
+function armRound(kind) {
+  if (armedKind === kind) return true;
+  armedKind = kind;
+  clearTimeout(armedTimer);
+  armedTimer = setTimeout(disarmRound, ARMED_MS);
+  refreshRoundButtons();
+  sound(600, 0.05, 'triangle', 600, 0.04);
+  return false;
+}
+
+function disarmRound() {
+  clearTimeout(armedTimer);
+  armedTimer = 0;
+  armedKind = '';
+  refreshRoundButtons();
+}
+
+// New puzzle borrows the difficulty buttons: picking a level is the confirmation, and the level you
+// pick becomes the one the game plays and the title screen offers.
+let pickKiller = false;   // the mode the picker will deal
+
+function toggleNewPick() {
+  if (!$('new-pick').hidden) { closeNewPick(); return; }
+  pickKiller = killer;
+  $('new-pick').hidden = false;
+  $('new-btn').hidden = true;
+  paintNewPick();
+  clearTimeout(pickTimer);
+  pickTimer = setTimeout(closeNewPick, PICK_MS);
+  sound(600, 0.05, 'triangle', 600, 0.04);
+}
+
+function closeNewPick() {
+  clearTimeout(pickTimer);
+  pickTimer = 0;
+  const pick = $('new-pick'), button = $('new-btn');
+  if (pick) pick.hidden = true;
+  if (button) button.hidden = false;
+}
+
+function paintNewPick() {
+  for (const button of document.querySelectorAll('#new-pick button[data-newlevel]')) {
+    button.classList.toggle('on', pickKiller === killer && Number(button.dataset.newlevel) === difficulty);
+  }
+  document.querySelector('#new-pick button[data-newkind]').textContent = pickKiller ? 'Killer ⇄' : 'Classic ⇄';
+  paintBands($('new-pick'), pickKiller);
+}
+
+function paintBands(target, forKiller) {
+  target.querySelectorAll('.band').forEach((el, k) => { el.textContent = (forKiller ? KILLER_LEVELS : LEVELS)[k].band; });
+}
+
+function setKind(value) {
+  if (value === killer) return;
+  killer = value;
+  saved.set('killer', killer);
+  resumeData = null;
+  saved.remove('state');
+  refreshKind();
+  refreshBest();
+  sound(killer ? 660 : 520, 0.06, 'triangle', killer ? 660 : 520, 0.05);
+}
+
+function refreshKind() {
+  for (const button of $('kinds').children) button.classList.toggle('on', (button.dataset.kind === 'killer') === killer);
+  $('kind-rule').textContent = killer ? 'Killer: no givens. Each dashed cage adds up to its number, with no digit twice.' : '';
+  $('over-kind').textContent = killer ? 'classic mode' : 'killer mode';
+  if (levelsEl) paintBands(levelsEl, killer);
+}
+
+function refreshRoundButtons() {
+  const resetBtn = $('reset-btn');
+  if (resetBtn) {
+    resetBtn.textContent = armedKind === 'reset' ? 'Confirm reset (R)' : 'Reset board';
+    resetBtn.classList.toggle('armed', armedKind === 'reset');
+  }
+  const newBtn = $('new-btn');
+  if (newBtn) {
+    newBtn.textContent = armedKind === 'deal' ? 'Shift+R again for new' : 'New puzzle';
+    newBtn.classList.toggle('armed', armedKind === 'deal');
+  }
+}
+
+function setDifficulty(index) {
+  difficulty = (index + LEVELS.length) % LEVELS.length;
+  resumeData = null;
+  saved.remove('state');
+  refreshLevels();
+  refreshBest();
+  sound(520 + difficulty * 80, 0.06, 'triangle', 520 + difficulty * 80, 0.05);
+}
+
+function screenInput(code) {
+  if (state !== 'title' && state !== 'over' && state !== 'won') return false;
+  if (code === 'ArrowLeft' || code === 'KeyA') { setDifficulty(difficulty - 1); return true; }
+  if (code === 'ArrowRight' || code === 'KeyD') { setDifficulty(difficulty + 1); return true; }
+  if (code === 'KeyL') { openLearn(); return true; }
+  if (code === 'KeyK') { setKind(!killer); return true; }
+  if (code === 'KeyF') { setFlow(!flowMode); return true; }
+  if (code === 'KeyC') { setCheck(!checkErrors); return true; }
+  return false;
+}
+
+function setFlow(value) {
+  flowMode = value;
+  saved.set('flow', flowMode);
+  if (!flowMode) picked = 0;
+  refreshOptions();
+  render();
+  sound(flowMode ? 780 : 520, 0.07, 'triangle', flowMode ? 980 : 460, 0.05);
+}
+
+// Turning checking on sweeps the board: every entry made while it was off is checked at once.
+function setCheck(value) {
+  checkErrors = value;
+  saved.set('check', checkErrors);
+  if (checkErrors) sweep();
+  refreshOptions();
+  render();
+  sound(checkErrors ? 700 : 500, 0.08, 'triangle', checkErrors ? 900 : 380, 0.05);
+}
+
+function sweep() {
+  let wrong = 0;
+  for (let i = 0; i < 81; i++) if (values[i] && values[i] !== solution[i]) wrong++;
+  mistakes = wrong;
+  if (wrong) {
+    sound(300, 0.2, 'sawtooth', 180, 0.05);
+    noise(0.18, 0.07, 600);
+  }
+}
+
+function refreshOptions() {
+  for (const button of document.querySelectorAll('[data-option="flow"]')) {
+    button.textContent = `Flow mode: ${flowMode ? 'on' : 'off'}`;
+    button.classList.toggle('on', flowMode);
+  }
+  for (const button of document.querySelectorAll('[data-option="theme"]')) button.textContent = `Theme: ${colors.mode === 'light' ? (cream ? 'cream' : 'light') : 'dark'}`;
+  for (const button of document.querySelectorAll('[data-option="sound"]')) button.textContent = `Sound: ${_muted ? 'off' : 'on'}`;
+  for (const button of document.querySelectorAll('[data-option="check"]')) {
+    button.textContent = `Check errors: ${checkErrors ? 'on' : 'off'}`;
+    button.classList.toggle('on', checkErrors);
+  }
+}
+
+function refreshLevels() {
+  if (!levelsEl) return;
+  for (const button of levelsEl.children) button.classList.toggle('on', Number(button.dataset.level) === difficulty);
+}
+
+function refreshBest() {
+  best = FIXED_SEED ? null : saved.get(bestKey(), null);
+  const el = $('best');
+  if (el) el.textContent = best === null ? '—' : formatScore(best);
+}
+
+// --- input -----------------------------------------------------------------
+
+function moveSelection(dx, dy) {
+  const r = Math.min(8, Math.max(0, ((sel / 9) | 0) + dy));
+  const c = Math.min(8, Math.max(0, (sel % 9) + dx));
+  const next = r * 9 + c;
+  if (next === sel) return;
+  sel = next;
+  render();
+  persist();
+}
+
+function stepCursor(dt) {
+  let dx = 0, dy = 0;
+  if (wasPressed('right')) dx = 1; else if (wasPressed('left')) dx = -1;
+  if (wasPressed('down')) dy = 1; else if (wasPressed('up')) dy = -1;
+  if (dx || dy) { moveSelection(dx, dy); repeatDelay = 0.36; return; }
+  dx = (isHeld('right') ? 1 : 0) - (isHeld('left') ? 1 : 0);
+  dy = (isHeld('down') ? 1 : 0) - (isHeld('up') ? 1 : 0);
+  if (!dx && !dy) { repeatDelay = 0.36; return; }
+  repeatDelay -= dt;
+  if (repeatDelay <= 0) { moveSelection(dx, dy); repeatDelay = 0.07; }
+}
+
+// Flow mode: the number keys choose a digit here, and a mouse click stamps it into a cell.
+function pickDigit(d) {
+  if (countValue(d) >= 9) { sound(200, 0.04, 'sine', 180, 0.03); return; }
+  picked = picked === d ? 0 : d;
+  render();
+  persist();
+  sound(1000 + d * 40, 0.035, 'sine', 1000 + d * 40, 0.03);
+}
+
+// A filled cell only hands you its number; an empty one takes the chosen number, or its note.
+function placeAtCursor() {
+  if (values[sel]) { picked = values[sel]; render(); persist(); }
+  else if (picked) enterDigit(picked);
+}
+
+function countValue(d) {
+  let n = 0;
+  for (let i = 0; i < 81; i++) if (values[i] === d) n++;
+  return n;
+}
+
+function enterDigit(d) {
+  if (puzzle[sel]) { sound(200, 0.04, 'sine', 180, 0.03); return; }
+  remember();
+  countPlayed();
+  hint = null; hintLevel = 0;
+  if (notesMode) {
+    if (values[sel]) { values[sel] = 0; }
+    notes[sel] ^= 1 << (d - 1);
+    sound(1000 + d * 45, 0.03, 'sine', 1000 + d * 45, 0.025);
+  } else if (values[sel] === d) {
+    values[sel] = 0;
+    sound(320, 0.05, 'sine', 240, 0.05);
+  } else {
+    values[sel] = d;
+    notes[sel] = 0;
+    clearPeerNotes(sel, d);
+    if (checkErrors && d !== solution[sel]) {
+      mistakes++;
+      sound(150, 0.16, 'sawtooth', 110, 0.07);
+      noise(0.09, 0.07, 700);
+    } else {
+      sound(520 + d * 34, 0.08, 'triangle', 560 + d * 34, 0.07);
+    }
+  }
+  render();
+  persist();
+  if (picked && countValue(picked) >= 9) { picked = 0; render(); }   // that digit is spent now
+  if (checkErrors && values[sel] === d && d === solution[sel]) checkUnits(sel);
+  checkWin();
+}
+
+// Lessons and fixed-seed replays never reach the stats.
+const statsGroup = () => groupKey(cages.length > 0, difficulty);
+function countPlayed() {
+  if (counted || lesson || FIXED_SEED) return;
+  counted = true;
+  saved.set('stats', recordPlayed(readStats(saved.get('stats', null)), statsGroup()));
+}
+
+// One snapshot of the grid before each change, so an undo can put the notes back too.
+function remember() {
+  undoStack.push({ values: Array.from(values), notes: Array.from(notes), mistakes, sel });
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+}
+
+function undoMove() {
+  if (state !== 'playing') return;
+  hint = null; hintLevel = 0;
+  const last = undoStack.pop();
+  if (!last) { sound(240, 0.05, 'sine', 200, 0.04); return; }
+  values = Int8Array.from(last.values);
+  notes = Int16Array.from(last.notes);
+  mistakes = last.mistakes;
+  sel = last.sel;
+  rebuildDoneUnits();
+  render();
+  persist();
+  sound(460, 0.08, 'triangle', 300, 0.05);
+}
+
+function eraseCell() {
+  if (puzzle[sel]) return;
+  if (!values[sel] && !notes[sel]) return;
+  remember();
+  hint = null; hintLevel = 0;
+  values[sel] = 0;
+  notes[sel] = 0;
+  render();
+  persist();
+  sound(300, 0.06, 'sine', 200, 0.05);
+}
+
+function toggleNotes() {
+  notesMode = !notesMode;
+  render();
+  sound(notesMode ? 900 : 560, 0.05, 'sine', notesMode ? 900 : 560, 0.04);
+}
+
+// --- tutorials -------------------------------------------------------------
+// Fixed boards where one pattern is ready, with every candidate pencilled in. Each was checked for
+// a unique solution and for the rule itself, so the highlighted elimination is always sound.
+const LESSONS = [
+  {
+    name: 'Locked candidate',
+    blurb: 'A number in a box with only one line left',
+    puzzle: '000005001060008900400230007780026300000000000009840012800052003002700050900300000',
+    solution: '278965431163478925495231867781526349524193786639847512847652193312789654956314278',
+    cells: [3, 12],
+    region: [3, 12, 21, 30, 39, 48, 57, 66, 75],
+    cut: [[57, 4]],
+    steps: [
+      'A number in one box can have only one row or column left to sit in. It must land on that line, so the rest of the line is out.',
+      'Look at box 2, top middle. The 4 there can only go in r1c4 or r2c4, both in column 4.',
+      'So the 4 in column 4 must be in box 2. Cross 4 out of r7c4.',
+    ],
+  },
+  {
+    name: 'Naked pair',
+    blurb: 'Two cells holding only the same two numbers',
+    puzzle: '000050071000009400450806090080300614004080900639001080040108065008500000560030000',
+    solution: '296453871873219456451876293785392614124685937639741582947128365318564729562937148',
+    cells: [24, 26],
+    region: [18, 19, 20, 21, 22, 23, 24, 25, 26],
+    cut: [[20, 2], [20, 3], [22, 2]],
+    steps: [
+      'Two cells in one row, column or box hold only the same two candidates. Those two numbers have to go in those two cells, in some order.',
+      'Look at row 3: r3c7 and r3c9 can only be 2 or 3.',
+      'So no other cell in row 3 can be 2 or 3. Cross 2 and 3 out of r3c3, and 2 out of r3c5.',
+    ],
+  },
+  {
+    name: 'Hidden pair',
+    blurb: 'Two numbers with only two homes in a line',
+    puzzle: '004001600200900013000620000008003040500000008010500900000059000980007004003100700',
+    solution: '794831652256974813831625479678293541549716238312548967127459386985367124463182795',
+    cells: [31, 40],
+    region: [4, 13, 22, 31, 40, 49, 58, 67, 76],
+    cut: [[31, 6], [31, 7], [40, 4], [40, 6], [40, 7]],
+    steps: [
+      'The reverse of a naked pair: two numbers that fit in only two cells of a line, even though those cells still carry other notes.',
+      'Look at column 5. The 1 and the 9 can each only go in r4c5 or r5c5.',
+      'Those two cells must be 1 and 9, so their other notes go: cross 6 and 7 out of r4c5, and 4, 6, 7 out of r5c5.',
+    ],
+  },
+  {
+    name: 'Naked triple',
+    blurb: 'Three cells sharing only three numbers',
+    puzzle: '000800067800010509000506100300100906060403010901005003008601000602040001190007000',
+    solution: '513829467876314529429576138354182976267493815981765243748651392632948751195237684',
+    cells: [12, 48, 75],
+    region: [3, 12, 21, 30, 39, 48, 57, 66, 75],
+    cut: [[66, 3]],
+    steps: [
+      'Three cells in one line sharing only three candidates must hold those three numbers, even when one cell carries fewer of them.',
+      'Look at column 4. Between them, r2c4, r6c4 and r9c4 can only be 2, 3 and 7.',
+      'So no other cell in column 4 can be one of those. Cross 3 out of r8c4.',
+    ],
+  },
+  {
+    name: 'X-wing',
+    blurb: 'One number in a rectangle across two lines',
+    puzzle: '200804703890000100000060000003700602000205000702003800000050000008000076305106008',
+    solution: '251894763896327154437561289583749612169285437742613895674958321918432576325176948',
+    cells: [28, 37, 31, 40],
+    region: [1, 10, 19, 28, 37, 46, 55, 64, 73, 4, 13, 22, 31, 40, 49, 58, 67, 76],
+    cut: [[32, 8]],
+    steps: [
+      'One number with exactly two possible places in each of two rows — or, as here, two columns — and the four places form a rectangle.',
+      'Look at columns 2 and 5. The 8 in each column can only go in rows 4 and 5.',
+      'In those two rows the 8 must be in column 2 or 5, so cross 8 out of r4c6.',
+    ],
+  },
+  {
+    name: 'Y-wing',
+    blurb: 'A pivot and two pincers forcing one number',
+    puzzle: '000200108106009040300040009000100003008070400400008000700050001010300504804006000',
+    solution: '947265138186739245325841679672194853598673412431528796763452981219387564854916327',
+    cells: [68, 65, 75],
+    region: [],
+    cut: [[67, 9], [73, 9]],
+    steps: [
+      'Three cells: a pivot with two candidates, and two pincers that each see the pivot, share one of its candidates, and share the same third candidate.',
+      'Look at r8c6: only 2 or 7. r8c3 is 2 or 9, r9c4 is 7 or 9, and both pincers see the pivot.',
+      'If r8c6 is 2 then r8c3 is 9; if it is 7 then r9c4 is 9. Either way a 9 is placed, so cross 9 out of r8c5 and r9c2.',
+    ],
+  },
+  {
+    name: 'Swordfish',
+    blurb: 'One number in three lines confined to three others',
+    puzzle: '020000085400809100060035007000000601010040070906000000600710020001208006250000010',
+    solution: '123467985475829163869135247734982651512346879986571432698713524341258796257694318',
+    cells: [3, 4, 5, 39, 41, 75, 76, 77],
+    region: [0, 1, 2, 3, 4, 5, 6, 7, 8, 36, 37, 38, 39, 40, 41, 42, 43, 44, 72, 73, 74, 75, 76, 77, 78, 79, 80],
+    cut: [[13, 6]],
+    steps: [
+      'An X-wing stretched to three lines: one number with two or three places in each of three rows, all inside the same three columns.',
+      'Look at rows 1, 5 and 9. The 6s there fit only in columns 4, 5 and 6.',
+      'So in those columns the 6 must be on one of those rows. Cross 6 out of r2c5.',
+    ],
+  },
+];
+
+// --- practice positions ------------------------------------------------------
+// Taken from the Sudoku Exchange puzzle bank (QQWing puzzles graded with Sukaku Explainer,
+// published free of copyright): https://github.com/grantm/sudoku-exchange-puzzle-bank
+// Each board is a puzzle played forward with singles only, stopped where the named pattern is
+// ready, with every candidate pencilled in. Every elimination here was re-checked by refutation:
+// put that digit in that cell and the puzzle has no solution left.
+const DRILLS = {
+  "Locked candidate": [
+    {
+      "puzzle": "380251407570900100002307500821090075000715000705020041008006700003072018007009050",
+      "solution": "389251467576948132142367589821694375934715826765823941258136794493572618617489253",
+      "cells": [
+        16,
+        25
+      ],
+      "region": [
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          43,
+          8
+        ]
+      ],
+      "steps": [
+        "A number in one box has only one line left to sit in, so the rest of that line is out — or a number in one line is trapped in a single box.",
+        "Look at box 3: its 8s can only sit on column 8.",
+        "Cross 8 out of r5c8 — the 8 in that box has to be on column 8."
+      ]
+    },
+    {
+      "puzzle": "005461072026370041417820060040703605650004720700256400080047056064502187570608204",
+      "solution": "395461872826379541417825369142783695658914723739256418283147956964532187571698234",
+      "cells": [
+        0,
+        1
+      ],
+      "region": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "cut": [
+        [
+          6,
+          3
+        ]
+      ],
+      "steps": [
+        "A number in one box has only one line left to sit in, so the rest of that line is out — or a number in one line is trapped in a single box.",
+        "Look at box 1: its 3s can only sit on row 1.",
+        "Cross 3 out of r1c7 — the 3 in that box has to be on row 1."
+      ]
+    },
+    {
+      "puzzle": "408623071070480020602097834000749080000010000800000005001000450086954210524070098",
+      "solution": "498623571173485926652197834365749182247518369819236745931862457786954213524371698",
+      "cells": [
+        39,
+        41
+      ],
+      "region": [
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "cut": [
+        [
+          37,
+          5
+        ],
+        [
+          38,
+          5
+        ]
+      ],
+      "steps": [
+        "A number in one box has only one line left to sit in, so the rest of that line is out — or a number in one line is trapped in a single box.",
+        "Look at box 5: its 5s can only sit on row 5.",
+        "Cross 5 out of r5c2, r5c3 — the 5 in that box has to be on row 5."
+      ]
+    },
+    {
+      "puzzle": "298317654357000182146050007000100065501060708600000000700030000910000046060021570",
+      "solution": "298317654357649182146852937472198365531264798689573421725436819913785246864921573",
+      "cells": [
+        24,
+        25
+      ],
+      "region": [
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "cut": [
+        [
+          21,
+          9
+        ],
+        [
+          23,
+          9
+        ]
+      ],
+      "steps": [
+        "A number in one box has only one line left to sit in, so the rest of that line is out — or a number in one line is trapped in a single box.",
+        "Look at box 3: its 9s can only sit on row 3.",
+        "Cross 9 out of r3c4, r3c6 — the 9 in that box has to be on row 3."
+      ]
+    }
+  ],
+  "Naked pair": [
+    {
+      "puzzle": "300947605070806040406201007837495162500618004641372859700109406060704590904563008",
+      "solution": "328947615179856243456231987837495162592618374641372859785129436263784591914563728",
+      "cells": [
+        63,
+        73
+      ],
+      "region": [
+        54,
+        55,
+        56,
+        63,
+        64,
+        65,
+        72,
+        73,
+        74
+      ],
+      "cut": [
+        [
+          55,
+          2
+        ],
+        [
+          56,
+          2
+        ],
+        [
+          65,
+          2
+        ]
+      ],
+      "steps": [
+        "Two cells in one line hold only the same two numbers. Those numbers are used up there, so no other cell in that line can take them.",
+        "Look at box 7: r8c1 and r9c2 hold only 1, 2.",
+        "Those 2 numbers are taken. Cross 1, 2 out of r7c2, r7c3, r8c3."
+      ]
+    },
+    {
+      "puzzle": "350090020090010043208730050005020368432080597080300214000003172523070480000040035",
+      "solution": "354698721697215843218734659175429368432186597986357214849563172523971486761842935",
+      "cells": [
+        9,
+        11
+      ],
+      "region": [
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ],
+      "cut": [
+        [
+          12,
+          6
+        ],
+        [
+          14,
+          6
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          7
+        ]
+      ],
+      "steps": [
+        "Two cells in one line hold only the same two numbers. Those numbers are used up there, so no other cell in that line can take them.",
+        "Look at row 2: r2c1 and r2c3 hold only 6, 7.",
+        "Those 2 numbers are taken. Cross 6, 7 out of r2c4, r2c6, r2c7."
+      ]
+    },
+    {
+      "puzzle": "600583001080410060010690038900071604006049100000256000802164700764935812050728046",
+      "solution": "629583471583417269417692538935871624276349185148256397892164753764935812351728946",
+      "cells": [
+        51,
+        78
+      ],
+      "region": [
+        6,
+        15,
+        24,
+        33,
+        42,
+        51,
+        60,
+        69,
+        78
+      ],
+      "cut": [
+        [
+          6,
+          9
+        ],
+        [
+          15,
+          9
+        ]
+      ],
+      "steps": [
+        "Two cells in one line hold only the same two numbers. Those numbers are used up there, so no other cell in that line can take them.",
+        "Look at column 7: r6c7 and r9c7 hold only 3, 9.",
+        "Those 2 numbers are taken. Cross 3, 9 out of r1c7, r2c7."
+      ]
+    },
+    {
+      "puzzle": "309060005064153290125809300008090600097030400013080529936028050002915800001306902",
+      "solution": "389264715764153298125879346248591637597632481613487529936728154472915863851346972",
+      "cells": [
+        43,
+        44
+      ],
+      "region": [
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "cut": [
+        [
+          41,
+          1
+        ]
+      ],
+      "steps": [
+        "Two cells in one line hold only the same two numbers. Those numbers are used up there, so no other cell in that line can take them.",
+        "Look at row 5: r5c8 and r5c9 hold only 1, 8.",
+        "Those 2 numbers are taken. Cross 1, 8 out of r5c6."
+      ]
+    }
+  ],
+  "Hidden pair": [
+    {
+      "puzzle": "059018007000026091102097803596874132831952674200163985925631748413789006000245319",
+      "solution": "659318427387426591142597863596874132831952674274163985925631748413789256768245319",
+      "cells": [
+        12,
+        15
+      ],
+      "region": [
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ],
+      "cut": [
+        [
+          12,
+          3
+        ]
+      ],
+      "steps": [
+        "Two numbers fit in only two cells of a line. Those cells must be those numbers, so their other notes are out.",
+        "Look at row 2: 4 and 5 fit in only r2c4 and r2c7.",
+        "Those two cells must be 4 and 5, so clear their other notes: cross r2c4 back to 4/5."
+      ]
+    },
+    {
+      "puzzle": "403871005005264700060395008018542070004719802279683514900130050006927000000450200",
+      "solution": "493871625185264739762395148618542973354719862279683514927138456546927381831456297",
+      "cells": [
+        1,
+        7
+      ],
+      "region": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "cut": [
+        [
+          7,
+          6
+        ]
+      ],
+      "steps": [
+        "Two numbers fit in only two cells of a line. Those cells must be those numbers, so their other notes are out.",
+        "Look at row 1: 2 and 9 fit in only r1c2 and r1c8.",
+        "Those two cells must be 2 and 9, so clear their other notes: cross r1c8 back to 2/9."
+      ]
+    },
+    {
+      "puzzle": "006089305309502800005036492431968527562374189798005634057803900004091753913057208",
+      "solution": "246189375379542816185736492431968527562374189798215634657823941824691753913457268",
+      "cells": [
+        3,
+        7
+      ],
+      "region": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "cut": [
+        [
+          3,
+          4
+        ]
+      ],
+      "steps": [
+        "Two numbers fit in only two cells of a line. Those cells must be those numbers, so their other notes are out.",
+        "Look at row 1: 1 and 7 fit in only r1c4 and r1c8.",
+        "Those two cells must be 1 and 7, so clear their other notes: cross r1c4 back to 1/7."
+      ]
+    },
+    {
+      "puzzle": "007035864036400597845697321603050142001364058584000036758946213369002475412573689",
+      "solution": "197235864236418597845697321673859142921364758584721936758946213369182475412573689",
+      "cells": [
+        0,
+        3
+      ],
+      "region": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "cut": [
+        [
+          0,
+          9
+        ]
+      ],
+      "steps": [
+        "Two numbers fit in only two cells of a line. Those cells must be those numbers, so their other notes are out.",
+        "Look at row 1: 1 and 2 fit in only r1c1 and r1c4.",
+        "Those two cells must be 1 and 2, so clear their other notes: cross r1c1 back to 1/2."
+      ]
+    }
+  ],
+  "Naked triple": [
+    {
+      "puzzle": "906150020027009065053602090309500241000020579572001836038005410700200900090004600",
+      "solution": "946157328827439165153682794389576241461823579572941836638795412714268953295314687",
+      "cells": [
+        6,
+        15,
+        24
+      ],
+      "region": [
+        6,
+        7,
+        8,
+        15,
+        16,
+        17,
+        24,
+        25,
+        26
+      ],
+      "cut": [
+        [
+          8,
+          3
+        ],
+        [
+          8,
+          7
+        ],
+        [
+          26,
+          7
+        ]
+      ],
+      "steps": [
+        "Three cells in one line share only three numbers between them. Those three are taken, so no other cell in the line can take them.",
+        "Look at box 3: r1c7 and r2c7 and r3c7 hold only 1, 3, 7.",
+        "Those 3 numbers are taken. Cross 1, 3, 7 out of r1c9, r3c9."
+      ]
+    },
+    {
+      "puzzle": "570849036000000000000127950125984060683271495947563821050708000008000500710000089",
+      "solution": "571849236294635178836127954125984763683271495947563821359718642468392517712456389",
+      "cells": [
+        12,
+        13,
+        14
+      ],
+      "region": [
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ],
+      "cut": [
+        [
+          9,
+          3
+        ],
+        [
+          10,
+          3
+        ],
+        [
+          10,
+          6
+        ],
+        [
+          11,
+          6
+        ]
+      ],
+      "steps": [
+        "Three cells in one line share only three numbers between them. Those three are taken, so no other cell in the line can take them.",
+        "Look at row 2: r2c4 and r2c5 and r2c6 hold only 3, 5, 6.",
+        "Those 3 numbers are taken. Cross 3, 5, 6 out of r2c1, r2c2, r2c3."
+      ]
+    },
+    {
+      "puzzle": "006040000400960007305000046000406050600307002080201004200009408700004005000010309",
+      "solution": "196745283428963517375128946932486751641357892587291634213579468769834125854612379",
+      "cells": [
+        31,
+        40,
+        49
+      ],
+      "region": [
+        4,
+        13,
+        22,
+        31,
+        40,
+        49,
+        58,
+        67,
+        76
+      ],
+      "cut": [
+        [
+          22,
+          8
+        ],
+        [
+          58,
+          5
+        ],
+        [
+          67,
+          8
+        ]
+      ],
+      "steps": [
+        "Three cells in one line share only three numbers between them. Those three are taken, so no other cell in the line can take them.",
+        "Look at column 5: r4c5 and r5c5 and r6c5 hold only 5, 8, 9.",
+        "Those 3 numbers are taken. Cross 5, 8, 9 out of r3c5, r7c5, r8c5."
+      ]
+    },
+    {
+      "puzzle": "005018043840003500030245000358000204906000305407350086000036050004500037583170000",
+      "solution": "265918743849763521731245698358697214916824375427351986172436859694582137583179462",
+      "cells": [
+        3,
+        12,
+        30
+      ],
+      "region": [
+        3,
+        12,
+        21,
+        30,
+        39,
+        48,
+        57,
+        66,
+        75
+      ],
+      "cut": [
+        [
+          39,
+          7
+        ],
+        [
+          57,
+          9
+        ]
+      ],
+      "steps": [
+        "Three cells in one line share only three numbers between them. Those three are taken, so no other cell in the line can take them.",
+        "Look at column 4: r1c4 and r2c4 and r4c4 hold only 6, 7, 9.",
+        "Those 3 numbers are taken. Cross 6, 7, 9 out of r5c4, r7c4."
+      ]
+    }
+  ],
+  "X-wing": [
+    {
+      "puzzle": "708500000060728090000410807940000080073000200010000043259381070037650008080007530",
+      "solution": "728593164164728395395416827946235781873164259512879643259381476437652918681947532",
+      "cells": [
+        6,
+        8,
+        60,
+        62
+      ],
+      "region": [
+        6,
+        15,
+        24,
+        33,
+        42,
+        51,
+        60,
+        69,
+        78,
+        8,
+        17,
+        26,
+        35,
+        44,
+        53,
+        62,
+        71,
+        80
+      ],
+      "cut": [
+        [
+          15,
+          4
+        ],
+        [
+          69,
+          4
+        ],
+        [
+          17,
+          4
+        ],
+        [
+          80,
+          4
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at rows 1 and 7: the 4 has exactly two places in each, on the same two crossing lines.",
+        "So the 4 is pinned to those rows. Cross 4 out of r2c7, r8c7, r2c9…."
+      ]
+    },
+    {
+      "puzzle": "023586000700321008008497002304970621001243705072610403800109206210004009030002010",
+      "solution": "923586174745321968168497352384975621691243785572618493857139246216754839439862517",
+      "cells": [
+        10,
+        16,
+        55,
+        61
+      ],
+      "region": [
+        1,
+        10,
+        19,
+        28,
+        37,
+        46,
+        55,
+        64,
+        73,
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          7,
+          4
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at rows 2 and 7: the 4 has exactly two places in each, on the same two crossing lines.",
+        "So the 4 is pinned to those rows. Cross 4 out of r1c8."
+      ]
+    },
+    {
+      "puzzle": "100649008000715000006238400052080647701064285864527193003492800000850000200076004",
+      "solution": "135649728428715369976238451352981647791364285864527193513492876647853912289176534",
+      "cells": [
+        18,
+        25,
+        54,
+        61
+      ],
+      "region": [
+        0,
+        9,
+        18,
+        27,
+        36,
+        45,
+        54,
+        63,
+        72,
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          7,
+          5
+        ],
+        [
+          79,
+          5
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at rows 3 and 7: the 5 has exactly two places in each, on the same two crossing lines.",
+        "So the 5 is pinned to those rows. Cross 5 out of r1c8, r9c8."
+      ]
+    },
+    {
+      "puzzle": "241608790600072048387040002500800071710000080008713000806201407100087009072000810",
+      "solution": "241658793695372148387149562569824371713965284428713956856291437134587629972436815",
+      "cells": [
+        24,
+        25,
+        69,
+        70
+      ],
+      "region": [
+        6,
+        15,
+        24,
+        33,
+        42,
+        51,
+        60,
+        69,
+        78,
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          33,
+          6
+        ],
+        [
+          42,
+          6
+        ],
+        [
+          51,
+          6
+        ],
+        [
+          52,
+          6
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at rows 3 and 8: the 6 has exactly two places in each, on the same two crossing lines.",
+        "So the 6 is pinned to those rows. Cross 6 out of r4c7, r5c7, r6c7…."
+      ]
+    }
+  ],
+  "Y-wing": [
+    {
+      "puzzle": "090500000068130205005040010030090506600405000952613080010054000506971830000062050",
+      "solution": "291587643468139275375246918134798526687425391952613487819354762526971834743862159",
+      "cells": [
+        19,
+        9,
+        64
+      ],
+      "region": [],
+      "cut": [
+        [
+          72,
+          4
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r3c2: only 2 or 7. r2c1 is 4/7 and r8c2 is 2/4, and both see the pivot.",
+        "Whichever way the pivot goes, a 4 lands in one pincer — so cross 4 out of r9c1."
+      ]
+    },
+    {
+      "puzzle": "781462935965738241243195768100273006602084017000016020319847652826359174000621000",
+      "solution": "781462935965738241243195768158273496632984517497516823319847652826359174574621389",
+      "cells": [
+        42,
+        39,
+        53
+      ],
+      "region": [],
+      "cut": [
+        [
+          48,
+          9
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r5c7: only 3 or 5. r5c4 is 5/9 and r6c9 is 3/9, and both see the pivot.",
+        "Whichever way the pivot goes, a 9 lands in one pincer — so cross 9 out of r6c4."
+      ]
+    },
+    {
+      "puzzle": "013705206060901000700030001047063805000007600601000070304070002006409030108352060",
+      "solution": "413785296265941387789236541947163825832597614651824973394678152526419738178352469",
+      "cells": [
+        63,
+        27,
+        55
+      ],
+      "region": [],
+      "cut": [
+        [
+          37,
+          9
+        ],
+        [
+          46,
+          9
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r8c1: only 2 or 5. r4c1 is 2/9 and r7c2 is 5/9, and both see the pivot.",
+        "Whichever way the pivot goes, a 9 lands in one pincer — so cross 9 out of r5c2, r6c2."
+      ]
+    },
+    {
+      "puzzle": "473295861920306475500047003007601054104009602650403107700004008010008049845932716",
+      "solution": "473295861928316475561847293237681954184579632659423187796154328312768549845932716",
+      "cells": [
+        27,
+        31,
+        37
+      ],
+      "region": [],
+      "cut": [
+        [
+          28,
+          8
+        ],
+        [
+          39,
+          8
+        ],
+        [
+          40,
+          8
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r4c1: only 2 or 3. r4c5 is 2/8 and r5c2 is 3/8, and both see the pivot.",
+        "Whichever way the pivot goes, a 8 lands in one pincer — so cross 8 out of r4c2, r5c4, r5c5."
+      ]
+    }
+  ],
+  "Swordfish": [
+    {
+      "puzzle": "006070200001000700780030050090207060600390007070618040060000070000783000507469008",
+      "solution": "956174283231856794784932651198247365642395817375618942863521479419783526527469138",
+      "cells": [
+        27,
+        54,
+        29,
+        38,
+        56,
+        33,
+        42
+      ],
+      "region": [
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "cut": [
+        [
+          43,
+          8
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at columns 1, 3, 7: the 8 fits only on the same three crossing lines in each.",
+        "So in those lines the 8 must be on one of those columns. Cross 8 out of r5c8."
+      ]
+    },
+    {
+      "puzzle": "459018302783040109261030400024801000000524001015307240100080004590470013046150020",
+      "solution": "459718362783246159261935478924861735637524981815397246172683594598472613346159827",
+      "cells": [
+        27,
+        36,
+        45,
+        31,
+        49,
+        35,
+        53
+      ],
+      "region": [
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53
+      ],
+      "cut": [
+        [
+          33,
+          6
+        ],
+        [
+          34,
+          6
+        ],
+        [
+          42,
+          6
+        ],
+        [
+          43,
+          6
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at columns 1, 5, 9: the 6 fits only on the same three crossing lines in each.",
+        "So in those lines the 6 must be on one of those columns. Cross 6 out of r4c7, r4c8, r5c7…."
+      ]
+    },
+    {
+      "puzzle": "620109043049000172100040096276893415005421768481567239002010300003000900004938620",
+      "solution": "628179543349685172157342896276893415935421768481567239892716354763254981514938627",
+      "cells": [
+        9,
+        13,
+        54,
+        61,
+        63,
+        70
+      ],
+      "region": [
+        0,
+        9,
+        18,
+        27,
+        36,
+        45,
+        54,
+        63,
+        72,
+        4,
+        13,
+        22,
+        31,
+        40,
+        49,
+        58,
+        67,
+        76,
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          4,
+          8
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at rows 2, 7, 8: the 8 fits only on the same three crossing lines in each.",
+        "So in those lines the 8 must be on one of those rows. Cross 8 out of r1c5."
+      ]
+    },
+    {
+      "puzzle": "830705126001806900000003000010030080470008091082070500000067000290000075007302400",
+      "solution": "839745126751826943624913857915634782476258391382179564148567239293481675567392418",
+      "cells": [
+        21,
+        22,
+        48,
+        50,
+        66,
+        67,
+        68
+      ],
+      "region": [
+        3,
+        12,
+        21,
+        30,
+        39,
+        48,
+        57,
+        66,
+        75,
+        4,
+        13,
+        22,
+        31,
+        40,
+        49,
+        58,
+        67,
+        76,
+        5,
+        14,
+        23,
+        32,
+        41,
+        50,
+        59,
+        68,
+        77
+      ],
+      "cut": [
+        [
+          57,
+          1
+        ],
+        [
+          76,
+          1
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at rows 3, 6, 8: the 1 fits only on the same three crossing lines in each.",
+        "So in those lines the 1 must be on one of those rows. Cross 1 out of r7c4, r9c5."
+      ]
+    }
+  ],
+  "X-wing · expert": [
+    {
+      "puzzle": "010090020673842591892000004100080006000304100050000040001705000920460015000010000",
+      "solution": "415697328673842591892531674134289756769354182258176943381725469927463815546918237",
+      "cells": [
+        0,
+        72,
+        2,
+        74
+      ],
+      "region": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80
+      ],
+      "cut": [
+        [
+          3,
+          5
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at columns 1 and 3: the 5 has exactly two places in each, on the same two crossing lines.",
+        "So the 5 is pinned to those columns. Cross 5 out of r1c4."
+      ]
+    },
+    {
+      "puzzle": "106080532000100869850062417005801670701000985080000120300518746017009258508270391",
+      "solution": "196784532472135869853962417235891674761423985984657123329518746617349258548276391",
+      "cells": [
+        27,
+        45,
+        31,
+        49
+      ],
+      "region": [
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53
+      ],
+      "cut": [
+        [
+          28,
+          9
+        ],
+        [
+          47,
+          9
+        ],
+        [
+          48,
+          9
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at columns 1 and 5: the 9 has exactly two places in each, on the same two crossing lines.",
+        "So the 9 is pinned to those columns. Cross 9 out of r4c2, r6c3, r6c4."
+      ]
+    },
+    {
+      "puzzle": "040706090700090060006000147300962014420183670160547003002600450000050006654209000",
+      "solution": "243716598781495362596328147375962814429183675168547923832671459917854236654239781",
+      "cells": [
+        51,
+        52,
+        69,
+        70
+      ],
+      "region": [
+        6,
+        15,
+        24,
+        33,
+        42,
+        51,
+        60,
+        69,
+        78,
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          6,
+          2
+        ],
+        [
+          15,
+          2
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at rows 6 and 8: the 2 has exactly two places in each, on the same two crossing lines.",
+        "So the 2 is pinned to those rows. Cross 2 out of r1c7, r2c7."
+      ]
+    },
+    {
+      "puzzle": "000204870028900146470100203947800561612090384853641000204006008705000000080009000",
+      "solution": "139264875528937146476158293947823561612795384853641927294516738765382419381479652",
+      "cells": [
+        58,
+        61,
+        67,
+        70
+      ],
+      "region": [
+        4,
+        13,
+        22,
+        31,
+        40,
+        49,
+        58,
+        67,
+        76,
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          76,
+          1
+        ],
+        [
+          79,
+          1
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at rows 7 and 8: the 1 has exactly two places in each, on the same two crossing lines.",
+        "So the 1 is pinned to those rows. Cross 1 out of r9c5, r9c8."
+      ]
+    },
+    {
+      "puzzle": "801000005095201840427500916070302560000050000050906080709000450040705630500000708",
+      "solution": "831469275695271843427538916174382569986157324352946187769813452248795631513624798",
+      "cells": [
+        13,
+        17,
+        49,
+        53
+      ],
+      "region": [
+        4,
+        13,
+        22,
+        31,
+        40,
+        49,
+        58,
+        67,
+        76,
+        8,
+        17,
+        26,
+        35,
+        44,
+        53,
+        62,
+        71,
+        80
+      ],
+      "cut": [
+        [
+          4,
+          7
+        ],
+        [
+          44,
+          7
+        ]
+      ],
+      "steps": [
+        "One number with exactly two places in each of two lines, forming a rectangle. It must sit on the corners, so the rest of the two crossing lines is out.",
+        "Look at rows 2 and 6: the 7 has exactly two places in each, on the same two crossing lines.",
+        "So the 7 is pinned to those rows. Cross 7 out of r1c5, r5c9."
+      ]
+    }
+  ],
+  "Y-wing · expert": [
+    {
+      "puzzle": "007869010064531097000274056010000028409628170080000040600705030370096080040302760",
+      "solution": "257869413864531297193274856516947328439628175782153649628715934371496582945382761",
+      "cells": [
+        27,
+        32,
+        37
+      ],
+      "region": [],
+      "cut": [
+        [
+          29,
+          3
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r4c1: only 5 or 7. r4c6 is 3/7 and r5c2 is 3/5, and both see the pivot.",
+        "Whichever way the pivot goes, a 3 lands in one pincer — so cross 3 out of r4c3."
+      ]
+    },
+    {
+      "puzzle": "900000038824593671037800020480930000395000810000000093040007300203609100010300002",
+      "solution": "961274538824593671537816429482931756395762814176458293649127385253689147718345962",
+      "cells": [
+        64,
+        46,
+        54
+      ],
+      "region": [],
+      "cut": [
+        [
+          45,
+          6
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r8c2: only 5 or 7. r6c2 is 6/7 and r7c1 is 5/6, and both see the pivot.",
+        "Whichever way the pivot goes, a 6 lands in one pincer — so cross 6 out of r6c1."
+      ]
+    },
+    {
+      "puzzle": "003010500000204000070060210010080020308002001006001800080507090435090172090103058",
+      "solution": "243719586861254739579368214914685327358472961726931845182547693435896172697123458",
+      "cells": [
+        37,
+        10,
+        43
+      ],
+      "region": [],
+      "cut": [
+        [
+          16,
+          6
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r5c2: only 4 or 5. r2c2 is 5/6 and r5c8 is 4/6, and both see the pivot.",
+        "Whichever way the pivot goes, a 6 lands in one pincer — so cross 6 out of r2c8."
+      ]
+    },
+    {
+      "puzzle": "080127540100564802000839100908045701000098000052371980000906000004703600007452300",
+      "solution": "386127549179564832245839167938645721761298453452371986513986274824713695697452318",
+      "cells": [
+        42,
+        39,
+        53
+      ],
+      "region": [],
+      "cut": [
+        [
+          43,
+          6
+        ],
+        [
+          44,
+          6
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r5c7: only 2 or 4. r5c4 is 2/6 and r6c9 is 4/6, and both see the pivot.",
+        "Whichever way the pivot goes, a 6 lands in one pincer — so cross 6 out of r5c8, r5c9."
+      ]
+    },
+    {
+      "puzzle": "472836195635020478819475006940000063000000000200000001120507009390080052000293010",
+      "solution": "472836195635921478819475326941758263583612947267349581124567839396184752758293614",
+      "cells": [
+        66,
+        30,
+        69
+      ],
+      "region": [],
+      "cut": [
+        [
+          33,
+          7
+        ]
+      ],
+      "steps": [
+        "A pivot cell with two candidates, and two pincers that each see it, share one candidate with it, and share the same third number. Either way, that third number lands in a pincer.",
+        "Look at r8c4: only 1 or 6. r4c4 is 1/7 and r8c7 is 6/7, and both see the pivot.",
+        "Whichever way the pivot goes, a 7 lands in one pincer — so cross 7 out of r4c7."
+      ]
+    }
+  ],
+  "Swordfish · expert": [
+    {
+      "puzzle": "910030000072149008438000921809010000123000049007093810380657090700921083290384057",
+      "solution": "915238476672149538438576921849712365123865749567493812381657294754921683296384157",
+      "cells": [
+        56,
+        65,
+        6,
+        60,
+        69,
+        8,
+        62
+      ],
+      "region": [
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "cut": [
+        [
+          64,
+          4
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at columns 3, 7, 9: the 4 fits only on the same three crossing lines in each.",
+        "So in those lines the 4 must be on one of those columns. Cross 4 out of r8c2."
+      ]
+    },
+    {
+      "puzzle": "139254687620007013700613029300000800006539270002000300067308040203070068001060730",
+      "solution": "139254687624987513758613429315726894486539271972841356567398142243175968891462735",
+      "cells": [
+        19,
+        20,
+        36,
+        37,
+        72,
+        73
+      ],
+      "region": [
+        1,
+        10,
+        19,
+        28,
+        37,
+        46,
+        55,
+        64,
+        73,
+        2,
+        11,
+        20,
+        29,
+        38,
+        47,
+        56,
+        65,
+        74,
+        0,
+        9,
+        18,
+        27,
+        36,
+        45,
+        54,
+        63,
+        72
+      ],
+      "cut": [
+        [
+          46,
+          8
+        ],
+        [
+          11,
+          8
+        ],
+        [
+          45,
+          8
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at rows 3, 5, 9: the 8 fits only on the same three crossing lines in each.",
+        "So in those lines the 8 must be on one of those rows. Cross 8 out of r6c2, r2c3, r6c1."
+      ]
+    },
+    {
+      "puzzle": "003000000500203001004060830035794160609000503001536000190307006300601009000080310",
+      "solution": "913458627586273941724169835235794168649812573871536294198327456352641789467985312",
+      "cells": [
+        0,
+        18,
+        3,
+        21,
+        75,
+        5,
+        23,
+        77
+      ],
+      "region": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80
+      ],
+      "cut": [
+        [
+          6,
+          9
+        ],
+        [
+          7,
+          9
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at columns 1, 4, 6: the 9 fits only on the same three crossing lines in each.",
+        "So in those lines the 9 must be on one of those columns. Cross 9 out of r1c7, r1c8."
+      ]
+    },
+    {
+      "puzzle": "200903006500804209910652070030591760605327004701468300000789000050146920009235600",
+      "solution": "284973156576814239913652478438591762695327814721468395362789541857146923149235687",
+      "cells": [
+        4,
+        6,
+        7,
+        13,
+        16,
+        42,
+        43
+      ],
+      "region": [
+        4,
+        13,
+        22,
+        31,
+        40,
+        49,
+        58,
+        67,
+        76,
+        6,
+        15,
+        24,
+        33,
+        42,
+        51,
+        60,
+        69,
+        78,
+        7,
+        16,
+        25,
+        34,
+        43,
+        52,
+        61,
+        70,
+        79
+      ],
+      "cut": [
+        [
+          60,
+          1
+        ],
+        [
+          61,
+          1
+        ],
+        [
+          79,
+          1
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at rows 1, 2, 5: the 1 fits only on the same three crossing lines in each.",
+        "So in those lines the 1 must be on one of those rows. Cross 1 out of r7c7, r7c8, r9c8."
+      ]
+    },
+    {
+      "puzzle": "709030004300904000541208903457381692910000305030090010603050009090603020070009036",
+      "solution": "729135864368974251541268973457381692916427385832596417683752149195643728274819536",
+      "cells": [
+        63,
+        72,
+        13,
+        67,
+        76,
+        17,
+        71
+      ],
+      "region": [
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ],
+      "cut": [
+        [
+          69,
+          1
+        ],
+        [
+          75,
+          1
+        ],
+        [
+          78,
+          1
+        ],
+        [
+          15,
+          1
+        ]
+      ],
+      "steps": [
+        "An X-wing stretched to three lines: one number with two or three places in each of three lines, all inside the same three crossing lines.",
+        "Look at columns 1, 5, 9: the 1 fits only on the same three crossing lines in each.",
+        "So in those lines the 1 must be on one of those columns. Cross 1 out of r8c7, r9c4, r9c7…."
+      ]
+    }
+  ]
+};
+
+function candidateMask(vals, i) {
+  let used = 0;
+  for (const list of [ROWS[(i / 9) | 0], COLS[i % 9], BOXES[boxIndex(i)]]) for (const j of list) if (vals[j]) used |= 1 << (vals[j] - 1);
+  return ALL_DIGITS & ~used;
+}
+
+// Lessons are the guided walk-through. Drills are extra positions of a single pattern, imported
+// from the puzzle bank, so one technique can be practised until it is easy to spot.
+let drillSet = null, drillTech = '', drillIndex = 0;
+
+function startLesson(index) {
+  drillSet = null;
+  drillTech = '';
+  const data = LESSONS[index];
+  if (data) beginBoard(data);
+}
+
+function startDrill(tech, index = 0) {
+  const set = DRILLS[tech];
+  if (!set?.length) return;
+  drillSet = set;
+  drillTech = tech;
+  drillIndex = (index + set.length) % set.length;
+  beginBoard({ ...set[drillIndex], name: tech });
+}
+
+function beginBoard(data) {
+  lesson = data;
+  lessonStep = 1;
+  lessonDone = false;
+  lessonCheered = false;
+  setCages([]);                        // lessons are classic boards
+  puzzle = Int8Array.from(Array.from(data.puzzle, Number));
+  solution = Int8Array.from(Array.from(data.solution, Number));
+  values = Int8Array.from(puzzle);
+  notes = new Int16Array(81);
+  for (let i = 0; i < 81; i++) if (!values[i]) notes[i] = candidateMask(values, i);
+  hint = null; hintLevel = 0;
+  undoStack.length = 0;
+  doneUnits.clear();
+  elapsed = 0; mistakes = 0; score = 0;
+  picked = 0;
+  notesMode = true;
+  shownMistakes = -1;
+  sel = data.cells[0] ?? 0;
+  $('roundbtns').hidden = true;
+  $('lessonbtns').hidden = false;
+  show('playing');
+  render();
+  sound(560, 0.1, 'triangle', 780, 0.06);
+}
+
+function endLesson(target) {
+  lesson = null;
+  drillSet = null;
+  drillTech = '';
+  lessonStep = 0;
+  lessonDone = false;
+  lessonCheered = false;
+  notesMode = flowMode;
+  picked = 0;
+  hint = null; hintLevel = 0;
+  $('lessonbtns').hidden = true;
+  $('roundbtns').hidden = false;
+  if (target === 'learn') { show('learn'); render(); } else closeLearn();
+}
+
+// The tutorials can be opened from the title or from a paused round. A round in progress is
+// snapshotted so leaving a tutorial puts the player back on the same board, clock running.
+let roundSnapshot = null;
+
+function openLearn() {
+  if (lesson) { endLesson('learn'); return; }
+  roundSnapshot = state === 'playing' || state === 'paused'
+    ? {
+      cages, killer,
+      puzzle: Int8Array.from(puzzle), solution: Int8Array.from(solution), values: Int8Array.from(values), notes: Int16Array.from(notes),
+      elapsed, mistakes, sel, difficulty, hint, hintLevel,
+    }
+    : null;
+  show('learn');
+}
+
+function closeLearn() {
+  if (!roundSnapshot) { show('title'); return; }
+  killer = roundSnapshot.killer;
+  setCages(roundSnapshot.cages);
+  refreshKind();
+  puzzle = roundSnapshot.puzzle;
+  solution = roundSnapshot.solution;
+  values = roundSnapshot.values;
+  notes = roundSnapshot.notes;
+  elapsed = roundSnapshot.elapsed;
+  score = elapsed;
+  mistakes = roundSnapshot.mistakes;
+  sel = roundSnapshot.sel;
+  difficulty = roundSnapshot.difficulty;
+  hint = roundSnapshot.hint;
+  hintLevel = roundSnapshot.hintLevel;
+  roundSnapshot = null;
+  picked = 0;
+  undoStack.length = 0;
+  rebuildDoneUnits();
+  refreshLevels();
+  refreshBest();
+  show('playing');
+  render();
+}
+
+function advanceLesson(delta) {
+  if (!lesson) return;
+  if (delta > 0 && lessonStep >= 3 && lessonDone) {
+    if (drillSet) { startDrill(drillTech, drillIndex + 1); return; }
+    startLesson((LESSONS.indexOf(lesson) + 1) % LESSONS.length);
+    return;
+  }
+  const next = Math.min(3, Math.max(1, lessonStep + delta));
+  if (next === lessonStep) { sound(300, 0.05, 'sine', 260, 0.04); return; }
+  lessonStep = next;
+  lessonCheered = false;
+  render();
+  sound(700 + next * 70, 0.06, 'triangle', 700 + next * 70, 0.05);
+}
+
+// --- hints -----------------------------------------------------------------
+// Only fair hints: a wrong number, a note the board already disproves, and patterns a
+// careful player could find by reasoning. Each hint has three depths — what it is, where
+// to look, and the exact move — so pressing Hint again only sharpens the same answer.
+
+const HINT_UNITS = [['row', () => ROWS], ['column', () => COLS], ['box', () => BOXES]];
+const hintName = i => `r${((i / 9) | 0) + 1}c${(i % 9) + 1}`;
+
+function hintCombos(list, n, from = 0, picked = [], out = []) {
+  if (picked.length === n) { out.push(picked.slice()); return out; }
+  for (let i = from; i < list.length; i++) { picked.push(list[i]); hintCombos(list, n, i + 1, picked, out); picked.pop(); }
+  return out;
+}
+
+function hintList(cells) {
+  return cells.slice(0, 3).map(hintName).join(', ') + (cells.length > 3 ? '…' : '');
+}
+
+// Eliminations a hint has already spelled out (or that the player's notes show as done) are kept,
+// per puzzle, so the next hint can build on them. They are proven by the pattern, never taken
+// from the notes themselves, which are often only half pencilled in.
+let struck = new Int16Array(81), struckFor = '';
+
+function strike(elim) {
+  for (const [j, mask] of elim) struck[j] |= mask;
+}
+
+function findHint() {
+  const key = puzzle.join('') + cages.map(c => `/${c.cells[0]}:${c.sum}`).join('');
+  if (key !== struckFor) { struckFor = key; struck = new Int16Array(81); }
+  const cands = new Map();
+  for (let i = 0; i < 81; i++) {
+    if (values[i]) continue;
+    const used = new Set();
+    for (const list of peerLists(i)) for (const j of list) used.add(values[j]);
+    const set = new Set();
+    for (let d = 1; d <= 9; d++) if (!used.has(d)) set.add(d);
+    cands.set(i, set);
+  }
+  const empties = [...cands.keys()];
+  const has = (i, d) => cands.has(i) && cands.get(i).has(d);
+  const boxName = i => `box ${boxIndex(i) + 1}`;
+  // A cell still wants these digits if the player has them noted, or has not noted the cell at
+  // all. Once the player has crossed them out, the hint has been taken and moves on.
+  const wants = (j, digits) => notes[j] === 0 || digits.some(d => notes[j] & (1 << (d - 1)));
+
+  // 1. a number that cannot be right
+  for (let i = 0; i < 81; i++) {
+    if (!values[i] || values[i] === solution[i]) continue;
+    return {
+      cells: [i], cut: [], region: BOXES[boxIndex(i)],
+      lines: [
+        'One of the numbers on the board is wrong.',
+        `Look at ${boxName(i)}.`,
+        `${hintName(i)} holds ${values[i]}, which cannot be right — erase it and start that cell again.`,
+      ],
+    };
+  }
+
+  // 2. a note the board already disproves
+  for (const i of empties) {
+    for (let d = 1; d <= 9; d++) {
+      if (!(notes[i] & (1 << (d - 1))) || has(i, d)) continue;
+      let blocker = -1;
+      for (const peers of peerLists(i)) for (const j of peers) if (values[j] === d) blocker = j;
+      return {
+        cells: [], cut: [i], region: [i],
+        lines: [
+          cages.length ? 'A note on the board has to go: that number already sits in its row, column, box or cage.' : 'A note on the board has to go: a number already sits in its row, column or box.',
+          `Look at ${boxName(i)}.`,
+          `Erase the ${d} from ${hintName(i)}${blocker >= 0 ? ` — there is a ${d} at ${hintName(blocker)}` : ''}.`,
+        ],
+      };
+    }
+  }
+
+  if (cages.length) return killerHint();
+
+  for (const [i, set] of cands) for (const d of [...set]) if (struck[i] & (1 << (d - 1))) set.delete(d);
+
+  // What a pattern really removes: [cell, mask] for every candidate still standing.
+  const removes = (list, digits) => list
+    .map(j => [j, digits.filter(d => has(j, d)).reduce((m, d) => m | (1 << (d - 1)), 0)])
+    .filter(([, m]) => m);
+  // Returns the hint, or, when the player has already crossed it all out, moves on to the next.
+  const offer = (elim, cut, hintFor) => {
+    if (cut.length) return { ...hintFor, cut, elim };
+    strike(elim);
+    return findHint();
+  };
+
+  // 3. a cell with a single candidate
+  for (const i of empties) {
+    if (cands.get(i).size !== 1) continue;
+    const d = [...cands.get(i)][0];
+    return {
+      cells: [i], cut: [], region: BOXES[boxIndex(i)],
+      lines: [
+        `One cell can only take the ${d}.`,
+        `Look at ${boxName(i)}.`,
+        `Only ${d} fits in ${hintName(i)}.`,
+      ],
+    };
+  }
+
+  // 4. a number with only one home in a unit
+  for (const [kind, unit] of [['row', ROWS], ['column', COLS], ['box', BOXES]]) {
+    for (let u = 0; u < 9; u++) {
+      for (let d = 1; d <= 9; d++) {
+        if (unit[u].some(j => values[j] === d)) continue;
+        const spots = unit[u].filter(j => has(j, d));
+        if (spots.length !== 1) continue;
+        return {
+          cells: spots, cut: [], region: unit[u],
+          lines: [
+            `The ${d} has only one place left in a ${kind}.`,
+            `Look at ${kind} ${u + 1}.`,
+            `${hintName(spots[0])} is the only cell for ${d} in that ${kind}.`,
+          ],
+        };
+      }
+    }
+  }
+
+  // 5. a box digit trapped on one line
+  for (let b = 0; b < 9; b++) {
+    for (let d = 1; d <= 9; d++) {
+      if (BOXES[b].some(j => values[j] === d)) continue;
+      const spots = BOXES[b].filter(j => has(j, d));
+      if (spots.length < 2) continue;
+      const rows = new Set(spots.map(j => (j / 9) | 0));
+      const cols = new Set(spots.map(j => j % 9));
+      if (rows.size === 1) {
+        const r = [...rows][0];
+        const cuts = ROWS[r].filter(j => !BOXES[b].includes(j) && has(j, d));
+        const open = cuts.filter(j => wants(j, [d]));
+        if (cuts.length) return offer(removes(cuts, [d]), open, {
+          cells: spots, region: ROWS[r],
+          lines: [
+            `The ${d}s in one box are trapped on a single row.`,
+            `Look at box ${b + 1}.`,
+            `Cross ${d} out of ${hintList(open)} — in that box the ${d} must sit on row ${r + 1}.`,
+          ],
+        });
+      }
+      if (cols.size === 1) {
+        const c = [...cols][0];
+        const cuts = COLS[c].filter(j => !BOXES[b].includes(j) && has(j, d));
+        const open = cuts.filter(j => wants(j, [d]));
+        if (cuts.length) return offer(removes(cuts, [d]), open, {
+          cells: spots, region: COLS[c],
+          lines: [
+            `The ${d}s in one box are trapped on a single column.`,
+            `Look at box ${b + 1}.`,
+            `Cross ${d} out of ${hintList(open)} — in that box the ${d} must sit in column ${c + 1}.`,
+          ],
+        });
+      }
+    }
+  }
+
+  // 6. a line digit trapped in one box
+  for (const [kind, units] of [['row', ROWS], ['column', COLS]]) {
+    for (let u = 0; u < 9; u++) {
+      for (let d = 1; d <= 9; d++) {
+        if (units[u].some(j => values[j] === d)) continue;
+        const spots = units[u].filter(j => has(j, d));
+        if (spots.length < 2) continue;
+        const boxes = new Set(spots.map(j => boxIndex(j)));
+        if (boxes.size !== 1) continue;
+        const b = [...boxes][0];
+        const cuts = BOXES[b].filter(j => !units[u].includes(j) && has(j, d));
+        const open = cuts.filter(j => wants(j, [d]));
+        if (!cuts.length) continue;
+        return offer(removes(cuts, [d]), open, {
+          cells: spots, region: BOXES[b],
+          lines: [
+            `All the ${d}s left in one ${kind} sit inside a single box.`,
+            `Look at ${kind} ${u + 1}.`,
+            `Cross ${d} out of ${hintList(open)} — that ${kind}'s ${d} must be in box ${b + 1}.`,
+          ],
+        });
+      }
+    }
+  }
+
+  // 7. a few cells in a unit sharing the same few candidates
+  for (const [kind, units] of [['row', ROWS], ['column', COLS], ['box', BOXES]]) {
+    for (let u = 0; u < 9; u++) {
+      const live = units[u].filter(j => cands.has(j));
+      for (const n of [2, 3]) {
+        for (const group of hintCombos(live, n)) {
+          const union = new Set();
+          for (const j of group) for (const d of cands.get(j)) union.add(d);
+          if (union.size !== n) continue;
+          const cuts = live.filter(j => !group.includes(j) && [...cands.get(j)].some(d => union.has(d)));
+          const open = cuts.filter(j => wants(j, [...union]));
+          if (!cuts.length) continue;
+          return offer(removes(cuts, [...union]), open, {
+            cells: group, region: units[u],
+            lines: [
+              `${n} cells in one ${kind} share the same ${n} candidates.`,
+              `Look at ${kind} ${u + 1}.`,
+              `Cross ${[...union].sort((a, b) => a - b).join(', ')} out of ${hintList(open)}.`,
+            ],
+          });
+        }
+      }
+    }
+  }
+
+  // 8. two numbers confined to two cells
+  for (const [kind, units] of [['row', ROWS], ['column', COLS], ['box', BOXES]]) {
+    for (let u = 0; u < 9; u++) {
+      const live = units[u].filter(j => cands.has(j));
+      for (let d1 = 1; d1 <= 9; d1++) {
+        for (let d2 = d1 + 1; d2 <= 9; d2++) {
+          const s1 = live.filter(j => has(j, d1));
+          const s2 = live.filter(j => has(j, d2));
+          if (s1.length !== 2 || s2.length !== 2 || s1[0] !== s2[0] || s1[1] !== s2[1]) continue;
+          // only worth saying while those two cells still carry other notes to clear
+          const messy = s1.some(j => notes[j] === 0 || [...cands.get(j)].some(d => d !== d1 && d !== d2 && (notes[j] & (1 << (d - 1)))));
+          const others = [1, 2, 3, 4, 5, 6, 7, 8, 9].filter(d => d !== d1 && d !== d2);
+          const elim = removes(s1, others);
+          if (!elim.length) continue;
+          if (!messy) { strike(elim); return findHint(); }
+          return {
+            cells: s1, cut: [], elim, region: units[u],
+            lines: [
+              `Two numbers fit in only two cells of one ${kind}.`,
+              `Look at ${kind} ${u + 1}.`,
+              `${d1} and ${d2} are locked to ${hintName(s1[0])} and ${hintName(s1[1])} — cross out their other notes.`,
+            ],
+          };
+        }
+      }
+    }
+  }
+
+  // 9. an X-wing: two lines where a digit sits in the same two places
+  for (let d = 1; d <= 9; d++) {
+    for (const [kind, units, across] of [['row', ROWS, COLS], ['column', COLS, ROWS]]) {
+      for (let a = 0; a < 9; a++) {
+        const first = units[a].filter(j => has(j, d));
+        if (first.length !== 2) continue;
+        for (let b = a + 1; b < 9; b++) {
+          const second = units[b].filter(j => has(j, d));
+          if (second.length !== 2) continue;
+          const key = kind === 'row' ? (j => j % 9) : (j => (j / 9) | 0);
+          if (key(first[0]) !== key(second[0]) || key(first[1]) !== key(second[1])) continue;
+          const lines = [key(first[0]), key(first[1])];
+          const cuts = lines.flatMap(line => across[line].filter(j => has(j, d) && ![a, b].includes(kind === 'row' ? (j / 9) | 0 : j % 9)));
+          const open = cuts.filter(j => wants(j, [d]));
+          if (!cuts.length) continue;
+          return offer(removes(cuts, [d]), open, {
+            cells: [...first, ...second], region: [],
+            lines: [
+              `An X-wing on the ${d} is hiding in two ${kind}s.`,
+              `Look at ${kind}s ${a + 1} and ${b + 1}.`,
+              `Cross ${d} out of ${hintList(open)} — in those two ${kind}s the ${d} is pinned to the crossing lines.`,
+            ],
+          });
+        }
+      }
+    }
+  }
+
+  // 10. a swordfish: three lines where a digit fits in only three places
+  for (let d = 1; d <= 9; d++) {
+    for (const [kind, units, across] of [['row', ROWS, COLS], ['column', COLS, ROWS]]) {
+      for (const trio of hintCombos([0, 1, 2, 3, 4, 5, 6, 7, 8], 3)) {
+        const spots = trio.map(u => units[u].filter(j => has(j, d)));
+        if (spots.some(s => s.length < 2 || s.length > 3)) continue;
+        const key = kind === 'row' ? (j => j % 9) : (j => (j / 9) | 0);
+        const lines = new Set(spots.flat().map(key));
+        if (lines.size !== 3) continue;
+        const cuts = [...lines].flatMap(line => across[line].filter(j => has(j, d) && !trio.includes(kind === 'row' ? (j / 9) | 0 : j % 9)));
+        const open = cuts.filter(j => wants(j, [d]));
+        if (!cuts.length) continue;
+        return offer(removes(cuts, [d]), open, {
+          cells: [...new Set(spots.flat())], region: [],
+          lines: [
+            `A swordfish on the ${d} is hiding in three ${kind}s.`,
+            `Look at ${kind}s ${trio.map(u => u + 1).join(', ')}.`,
+            `Cross ${d} out of ${hintList(open)} — the ${d} must sit in the three crossing lines.`,
+          ],
+        });
+      }
+    }
+  }
+
+  // 11. a Y-wing: a two-candidate pivot and two pincers that force the same number out of one of them
+  const seesBoth = (i, j) => i !== j && (((i / 9) | 0) === ((j / 9) | 0) || i % 9 === j % 9 || boxIndex(i) === boxIndex(j));
+  for (const pivot of empties) {
+    if (cands.get(pivot).size !== 2) continue;
+    const [a, b] = [...cands.get(pivot)];
+    const pincers = empties.filter(j => j !== pivot && cands.get(j).size === 2 && seesBoth(pivot, j));
+    for (let p = 0; p < pincers.length; p++) {
+      for (let q = p + 1; q < pincers.length; q++) {
+        const p1 = pincers[p], p2 = pincers[q];
+        if (seesBoth(p1, p2)) continue;
+        const d1 = [...cands.get(p1)], d2 = [...cands.get(p2)];
+        const shared1 = [a, b].find(d => d1.includes(d)), shared2 = [a, b].find(d => d2.includes(d));
+        if (!shared1 || !shared2 || shared1 === shared2) continue;
+        const wing1 = d1.find(d => d !== shared1), wing2 = d2.find(d => d !== shared2);
+        if (wing1 === undefined || wing1 !== wing2) continue;
+        const cuts = empties.filter(j => j !== pivot && has(j, wing1) && seesBoth(p1, j) && seesBoth(p2, j));
+        const open = cuts.filter(j => wants(j, [wing1]));
+        if (!cuts.length) continue;
+        return offer(removes(cuts, [wing1]), open, {
+          cells: [pivot, p1, p2], region: [],
+          lines: [
+            `A pivot with two candidates, and two pincers that each see it and share its numbers.`,
+            `Look at ${hintName(pivot)}, which can only be ${a} or ${b}: ${hintName(p1)} and ${hintName(p2)} each see it.`,
+            `Whichever way the pivot goes, a ${wing1} lands in one pincer — cross ${wing1} out of ${hintList(open)}.`,
+          ],
+        });
+      }
+    }
+  }
+
+  // Every puzzle is dealt so that reasoning alone finishes it, so there is no trial to offer: if
+  // nothing above fits, the notes already hold the move. No guessing, ever.
+  return null;
+}
+
+// Killer boards take their patterns from the same ladder that dealt them.
+function killerHint() {
+  for (;;) {
+    const cands = new Int16Array(81);
+    for (let i = 0; i < 81; i++) {
+      if (values[i]) continue;
+      cands[i] = candidateMask(values, i) & ~struck[i];
+      for (const j of cageMates(i)) if (values[j]) cands[i] &= ~(1 << (values[j] - 1));
+    }
+    const step = killerStep(cageCtx, values, cands);
+    if (!step) return null;
+    if (!step.elim) return killerWords(step, [], [step.cell]);
+    const open = step.elim.filter(([j, mask]) => !notes[j] || (notes[j] & mask));
+    if (open.length) return { ...killerWords(step, open.map(([j]) => j), step.cells), elim: step.elim };
+    strike(step.elim);                   // already crossed out: go on to what follows
+  }
+}
+
+function killerWords(step, cut, ringed) {
+  const { tag, digit, name } = step;
+  const where = name ?? 'the cage';
+  const crossed = () => `Cross out ${cut.slice(0, 3).map(j => {
+    const mask = step.elim.find(([c]) => c === j)[1];
+    return `${maskDigits(mask).filter(d => !notes[j] || (notes[j] & (1 << (d - 1)))).join('')} from ${hintName(j)}`;
+  }).join(', ')}${cut.length > 3 ? '…' : ''}.`;
+  const sumOf = () => `${hintList(step.cells)} must add up to ${step.total}`;
+  const lines = {
+    naked: () => ['One cell can only take a single number.', `Look at box ${boxIndex(step.cell) + 1}.`, `Only ${digit} fits in ${hintName(step.cell)}.`],
+    hidden: () => ['A number has only one place left.', `Look at ${where}.`, `${hintName(step.cell)} is the only cell for ${digit} in ${where}.`],
+    cage: () => ['A cage sum rules some numbers out.', `Look at the ${step.group.total} cage at ${hintName(step.group.cells[0])}.`, `${sumOf()} without repeating. ${crossed()}`],
+    45: () => ['The rule of 45: every row, column and box adds up to 45.', `Compare the cage sums with ${where}.`, `${sumOf()}. ${crossed()}`],
+    locked: () => [`The ${digit}s in one ${where.split(' ')[0]} are locked into one line, box or cage.`, `Look at ${where}.`, `${where}'s ${digit} is in ${hintList(step.cells)}. ${crossed()}`],
+    must: () => [`A cage cannot be made without a ${digit}.`, `Look at the cage at ${hintName(step.region[0])}.`, `The ${digit} is in ${hintList(step.cells)}. ${crossed()}`],
+    'naked-set': () => ['A few cells share the same few candidates.', `Look at ${where}.`, `${hintList(step.cells)} take ${step.digits.join(', ')} between them. ${crossed()}`],
+    'hidden-set': () => ['A few numbers fit in only as many cells.', `Look at ${where}.`, `${step.digits.join(', ')} are locked to ${hintList(step.cells)}. ${crossed()}`],
+  }[tag]();
+  return { cells: ringed, cut, region: step.region, lines };
+}
+
+function requestHint() {
+  if (state !== 'playing') return;
+  if (lesson) { advanceLesson(1); return; }   // in a tutorial, Hint just walks the explanation on
+  // Asking again after the exact move takes it as read and goes on to what follows from it.
+  if (hint && hintLevel >= 3 && hint.elim) { strike(hint.elim); hint = null; }
+  if (!hint) {
+    hint = findHint() ?? { cells: [], cut: [], region: [], lines: ['Nothing new to point at — every number on the board checks out, so the next step is in your notes.'] };
+    hintLevel = 0;
+  }
+  if (hintLevel < 3) hintLevel++;
+  render();
+  sound(760 + hintLevel * 90, 0.07, 'triangle', 760 + hintLevel * 90, 0.05);
+}
+
+function clearPeerNotes(i, d) {
+  const bit = 1 << (d - 1);
+  for (const list of peerLists(i)) {
+    for (const j of list) notes[j] &= ~bit;
+  }
+}
+
+// --- rules -----------------------------------------------------------------
+
+function rebuildDoneUnits() {
+  doneUnits.clear();
+  for (let i = 0; i < 9; i++) {
+    if (ROWS[i].every(j => values[j] === solution[j])) doneUnits.add('r' + i);
+    if (COLS[i].every(j => values[j] === solution[j])) doneUnits.add('c' + i);
+    if (BOXES[i].every(j => values[j] === solution[j])) doneUnits.add('b' + i);
+  }
+}
+
+function checkUnits(i) {
+  const r = (i / 9) | 0, c = i % 9, b = boxIndex(i);
+  let chimed = false;
+  for (const [key, list] of [['r' + r, ROWS[r]], ['c' + c, COLS[c]], ['b' + b, BOXES[b]]]) {
+    if (doneUnits.has(key)) continue;
+    if (list.every(j => values[j] === solution[j])) { doneUnits.add(key); chimed = true; }
+  }
+  if (chimed) {
+    sound(880, 0.16, 'sine', 1320, 0.06);
+    setTimeout(() => sound(1320, 0.2, 'sine', 1320, 0.045), 90);
+  }
+}
+
+function checkWin() {
+  if (lesson) return;
+  for (let i = 0; i < 81; i++) if (values[i] !== solution[i]) return;
+  finish();
+}
+
+function finish() {
+  const before = best;
+  const inRound = state === 'playing';
+  score = elapsed;
+  const timing = `${cages.length ? 'Killer ' : ''}${levels()[difficulty].name}${grade ? ` · ${grade}` : ''} · ${formatScore(elapsed)}`;
+  const detail = checkErrors ? `${timing} · ${mistakes === 0 ? 'no mistakes' : `${mistakes} ${mistakes === 1 ? 'mistake' : 'mistakes'}`}` : timing;
+  endRound(true, { title: 'SOLVED', detail });
+  if (best !== before) saved.set(bestKey(), best);
+  if (inRound && !FIXED_SEED) saved.set('stats', recordWin(readStats(saved.get('stats', null)), statsGroup(), elapsed, dayKey(new Date())));
+  saved.remove('state');
+  [523.25, 659.25, 783.99].forEach((freq, k) => setTimeout(() => sound(freq, 0.55, 'sine', freq, 0.08), k * 110));
+}
+
+// --- the stats screen ------------------------------------------------------
+
+function openStats() {
+  const stats = readStats(saved.get('stats', null)), today = dayKey(new Date());
+  const days = n => `${n} ${n === 1 ? 'day' : 'days'}`;
+  $('streaks').textContent = `Streak: ${days(currentStreak(stats, today))} · Longest: ${days(stats.streak.longest)}`;
+  const time = v => (v === null ? '—' : formatScore(v));
+  let any = false;
+  const row = (name, played, won, fastest, total) => {
+    const tr = document.createElement('tr');
+    for (const [k, text] of [name, played, won, time(fastest), time(won ? total / won : null)].entries()) {
+      const cell = document.createElement(k ? 'td' : 'th');
+      cell.textContent = String(text);
+      tr.append(cell);
+    }
+    return tr;
+  };
+  $('stats-tables').replaceChildren(...[false, true].map(isKiller => {
+    const table = document.createElement('table');
+    table.createCaption().textContent = isKiller ? 'KILLER' : 'CLASSIC';
+    table.innerHTML += '<tr><th></th><th>Played</th><th>Won</th><th>Best</th><th>Average</th></tr>';
+    const all = { played: 0, won: 0, time: 0, best: null };
+    (isKiller ? KILLER_LEVELS : LEVELS).forEach((level, index) => {
+      const g = stats.groups[groupKey(isKiller, index)] ?? { played: 0, won: 0, time: 0 };
+      const fastest = saved.get(`best:${isKiller ? 'killer:' : ''}${index}`, null);
+      any ||= g.played > 0 || g.won > 0 || fastest !== null;
+      all.played += g.played; all.won += g.won; all.time += g.time;
+      if (fastest !== null && (all.best === null || fastest < all.best)) all.best = fastest;
+      table.tBodies[0].append(row(level.name, g.played, g.won, fastest, g.time));
+    });
+    table.tBodies[0].append(row('All', all.played, all.won, all.best, all.time));
+    return table;
+  }));
+  $('stats-empty').hidden = any;
+  $('stats-tables').hidden = !any;
+  if (state !== 'stats') _statsFrom = state;
+  show('stats');
+}
+
+// --- drawing ---------------------------------------------------------------
+
+let paintedCages = null;
+
+function render() {
+  if (paintedCages !== cages) { paintedCages = cages; paintCages(); }
+  const mates = cageMates(sel);
+  const highlight = flowMode && picked ? picked : values[sel];
+  const chosen = flowMode ? picked : 0;
+  if (chosen !== spotFor) {
+    spotFor = chosen;
+    const found = [];
+    if (chosen) for (let i = 0; i < 81; i++) if (values[i] === chosen) found.push(i);
+    if (!found.length) spot = -1;
+    else if (values[sel] === chosen) spot = sel;              // a click that picked this cell stays here
+    else {
+      const elsewhere = found.filter(i => i !== sel);
+      spot = elsewhere.length ? elsewhere[(Math.random() * elsewhere.length) | 0] : found[0];
+      sel = spot;                                            // focus travels with the number
+    }
+  }
+  const clueSet = lesson
+    ? (lessonStep >= 2 ? new Set(lesson.cells) : null)
+    : hint && hintLevel >= 3 ? new Set(hint.cells) : hint && hintLevel === 2 ? new Set(hint.region) : null;
+  const cutSet = lesson
+    ? (lessonStep >= 3 ? new Set(lesson.cut.map(([i]) => i)) : null)
+    : hint && hintLevel >= 3 ? new Set(hint.cut) : null;
+  const shadeSet = lesson && lessonStep >= 2 ? new Set(lesson.region || []) : null;
+  if (lesson) {
+    lessonDone = lessonStep >= 3 && lesson.cut.every(([i, d]) => !(notes[i] & (1 << (d - 1))));
+    if (lessonDone && !lessonCheered) { lessonCheered = true; sound(880, 0.14, 'sine', 1320, 0.06); }
+  }
+  const selRow = (sel / 9) | 0, selCol = sel % 9, selBox = boxIndex(sel);
+  for (let i = 0; i < 81; i++) {
+    const cell = cells[i];
+    const value = values[i];
+    const r = (i / 9) | 0, c = i % 9, b = boxIndex(i);
+    const mask = value ? 0 : notes[i];
+    cell.root.className = cell.base
+      + (puzzle[i] ? ' given' : '')
+      + (i === sel ? ' sel' : (r === selRow || c === selCol || b === selBox || mates.includes(i) ? ' peer' : ''))
+      + (value && i !== sel && value === highlight ? ' same' : '')
+      + (value && checkErrors && value !== solution[i] ? ' wrong' : '')
+      + (clueSet && clueSet.has(i) ? (lesson || hintLevel >= 3 ? ' clue' : ' clue-region') : '')
+      + (shadeSet && shadeSet.has(i) ? ' clue-region' : '')
+      + (cutSet && cutSet.has(i) ? ' clue-cut' : '')
+      + (i === spot ? ' spot' : '');
+    cell.val.textContent = value ? String(value) : '';
+    const targets = lesson && cutSet && cutSet.has(i) ? lesson.cut.filter(([j]) => j === i).map(([, d]) => d) : null;
+    for (let d = 1; d <= 9; d++) {
+      const on = (mask & (1 << (d - 1))) !== 0;
+      cell.notes[d - 1].textContent = on ? String(d) : '';
+      cell.notes[d - 1].classList.toggle('hit', !!(on && (highlight === d || targets?.includes(d))));
+    }
+  }
+  if (shownMistakes !== mistakes) {
+    shownMistakes = mistakes;
+    $('mistakes').textContent = mistakes ? `${mistakes} ${mistakes === 1 ? 'mistake' : 'mistakes'}` : '';
+  }
+  if (notesBtnEl) {
+    notesBtnEl.classList.toggle('on', notesMode);
+    notesBtnEl.textContent = 'Notes';
+  }
+  if (padEl) {
+    const used = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < 81; i++) if (values[i]) used[values[i]]++;
+    for (const button of padEl.children) {
+      if (!button.dataset.digit) continue;
+      const d = Number(button.dataset.digit);
+      const spent = used[d] >= 9;                              // all 9 of that digit are on the grid
+      button.classList.toggle('done', spent);
+      button.classList.toggle('on', flowMode && picked === d);
+      const label = spent ? '' : String(d);
+      if (button.textContent !== label) button.textContent = label;
+    }
+  }
+  if (undoBtnEl) undoBtnEl.disabled = undoStack.length === 0;
+  if (hintLineEl) {
+    if (lesson) {
+      const where = drillSet ? ` ${drillIndex + 1}/${drillSet.length}` : '';
+      hintLineEl.textContent = lessonDone
+        ? `${lesson.name.toUpperCase()}${where} · That's it — the notes the pattern rules out are gone.`
+        : `${lesson.name.toUpperCase()}${where} · STEP ${lessonStep}/3 · ${lesson.steps[lessonStep - 1]}`;
+    } else {
+      const more = hint?.elim && hintLevel >= 3 ? ' (Hint again for the next step.)' : '';
+      hintLineEl.textContent = hint ? `HINT ${hintLevel}/3 · ${hint.lines[hintLevel - 1]}${more}` : '';
+    }
+  }
+  const nextBtn = $('lnext-btn');
+  if (nextBtn) nextBtn.textContent = lessonDone ? (drillSet ? 'Next position' : 'Next pattern') : 'Next step';
+  if (noticeEl) {
+    let full = true, solved = true;
+    for (let i = 0; i < 81; i++) {
+      if (!values[i]) full = false;
+      if (values[i] !== solution[i]) solved = false;
+    }
+    noticeEl.textContent = !full || solved ? '' : checkErrors
+      ? 'Grid full — some entries are wrong'
+      : matchMedia('(pointer: coarse)').matches ? 'Grid full — turn on Check errors' : 'Grid full — press C to check errors';
+  }
+}
+
+function update(dt) {
+  if (!lesson) { elapsed += dt; score = elapsed; }
+  stepCursor(dt);
+  if (wasPressed('undo')) undoMove();
+  if (wasPressed('hint')) requestHint();
+  const stamp = flowMode && picked && wasPressed('place');   // Enter does what a click on the cursor cell does
+  if (stamp || (flowMode && wasPressed('place') && values[sel])) placeAtCursor();
+  else if (lesson) { if (wasPressed('action')) advanceLesson(1); }
+  else if (flowMode && wasPressed('space')) toggleNotes();
+  if (wasPressed('notes')) toggleNotes();
+  if (wasPressed('erase')) eraseCell();
+}
+
+function draw(dt) {
+  if (motes) {
+    motes.rotation.y += dt * 0.045;
+    motes.position.y = Math.sin(performance.now() * 0.0004) * 0.45;
+  }
+  if (boardEl) boardEl.classList.toggle('show', state === 'playing' || state === 'paused');
+}
+
+// =============================================================================
+// THE FRAME, PART TWO: screens, rounds and the loop. Keep it.
+// =============================================================================
+$('best').textContent = best === null ? '—' : formatScore(best);
+
+function show(next) {
+  state = next;
+  $('menu-btn').hidden = next !== 'playing';
+  for (const id of ['title', 'paused', 'over', 'help', 'learn', 'stats']) $(id).classList.toggle('show', id === next || (id === 'over' && next === 'won'));
+}
+
+function startRound() {
+  reset();
+  _stepPressed.clear();               // the key that started the round is not its first move
+  _stepClicks.clear();
+  show('playing');
+  sound(440, 0.12, 'square', 880);
+}
+
+function endRound(won, { title, detail } = {}) {
+  if (state !== 'playing') return;
+  // A first round that scored nothing sets no best worth cheering.
+  const isBest = BEST_IS === 'lower' ? won && (best === null || score < best) : score > (best ?? 0);
+  if (isBest) { best = score; saved.set('best', best); $('best').textContent = formatScore(best); }
+  $('over-title').textContent = title ?? (won ? 'YOU WIN' : 'GAME OVER');
+  $('over-detail').textContent = detail ?? `Score ${formatScore(score)}`;
+  $('over-best').textContent = isBest ? 'New best!' : '';
+  show(won ? 'won' : 'over');
+}
+
+for (const line of document.querySelectorAll('.leave')) line.hidden = history.length <= 1;
+
+// The loop: keys → fixed-step simulation → draw → render. Game rules never run in draw.
+const STEP = 1 / 120, _clock = new THREE.Clock();
+let _accumulator = 0;
+
+function frame() {
+  const dt = Math.min(_clock.getDelta(), 0.1);       // a hidden window must not leap ahead
+
+  if (wasPressed('mute')) toggleSound();
+  if (state === 'help') {
+    if (_pressed.size) show(_helpFrom);
+  } else if (state === 'learn') {
+    if (wasPressed('pause')) closeLearn();
+    else {
+      const pick = [..._pressed].map(code => /^(?:Digit|Numpad)([1-9])$/.exec(code)).find(Boolean);
+      if (pick) startLesson(Number(pick[1]) - 1);
+    }
+  } else if (state === 'stats') {
+    if (wasPressed('pause')) show(_statsFrom);
+  } else if (wasPressed('help') && state !== 'playing') {
+    _helpFrom = state;
+    show('help');
+  } else if ((state === 'title' || state === 'over' || state === 'won') && wasPressed('pause') && history.length > 1) {
+    history.back();                                      // back to Game Vibes, which opened the game
+  } else if (state === 'title' || state === 'over' || state === 'won') {
+    const kept = typeof screenInput === 'function' && [..._pressed].some(code => screenInput(code));
+    if (!kept && (wasPressed('action') || wasClicked(0))) startRound();
+  } else if (state === 'paused') {
+    if (wasPressed('pause')) show('playing');
+    else if (wasPressed('leave') && history.length > 1) history.back();   // back to Game Vibes, mid-round
+  } else if (wasPressed('pause')) {
+    show('paused');
+  } else {
+    _accumulator += dt;
+    for (let steps = 0; _accumulator >= STEP && steps < 12 && state === 'playing'; steps++) {
+      _inStep = true;
+      update(STEP);
+      _inStep = false;
+      _stepPressed.clear();
+      _stepClicks.clear();
+      _accumulator -= STEP;
+    }
+  }
+  if (state !== 'playing') { _accumulator = 0; _stepPressed.clear(); _stepClicks.clear(); }
+  _pressed.clear();
+  _clicks.clear();
+
+  if (typeof draw === 'function') draw(dt, _accumulator / STEP);
+  $('score').textContent = formatScore(score);
+  shake = Math.max(0, shake - dt);
+  const shakeX = (Math.random() - 0.5) * shake, shakeY = (Math.random() - 0.5) * shake;
+  camera.position.x += shakeX;
+  camera.position.y += shakeY;
+  renderer.render(scene, camera);
+  camera.position.x -= shakeX;
+  camera.position.y -= shakeY;
+}
+
+build();
+if (typeof resized === 'function') resized();
+reset();
+renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>
