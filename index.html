@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1a1b26">
+<meta name="theme-color" content="#2a1015">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -34,7 +34,7 @@
 </script>
 <style>
   /* first paint only: the module below sets these again from the palette in use */
-  :root { --background: #1a1b26; --foreground: #a9b1d6; --accent: #7aa2f7; --yellow: #e0af68; --red: #f7768e; }
+  :root { --background: #2a1015; --foreground: #e6cfc8; --accent: #e8909a; --yellow: #e0b070; --red: #ff8a8a; }
   :root[data-theme="cream"] { --background: #f4ecd8; --foreground: #3b3428; --accent: #1f5f99; --yellow: #805300; --red: #b3261e; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace; }
   canvas { display: block; }
@@ -203,14 +203,15 @@
   }
   .screen .act { font: inherit; font-size: 17px; padding: 8px 22px; margin: 0 4px; border-radius: 9px; cursor: pointer; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--foreground); }
   @media (orientation: portrait) and (max-width: 600px) {
-    :root { --board: min(calc(100vw - 16px), calc(100dvh - 340px - env(safe-area-inset-top) - env(safe-area-inset-bottom))); }
+    :root { --board: min(calc(100vw - 8px), calc(100dvh - 300px - env(safe-area-inset-top) - env(safe-area-inset-bottom))); }
     #board { padding: calc(52px + env(safe-area-inset-top)) 0 calc(6px + env(safe-area-inset-bottom)); align-content: safe center; overflow-y: auto; }
-    #board .stack { gap: 8px; }
-    #pad { width: calc(100vw - 16px); grid-template-columns: repeat(6, 1fr); }
-    #pad button { min-height: 44px; font-size: 20px; padding: 0; }
-    #pad button[data-act] { font-size: 14px; }
-    #pad button[data-act="notes"] { grid-column: span 2; }
-    .modes { flex-wrap: wrap; width: calc(100vw - 16px); }
+    #board .stack { gap: 6px; }
+    #pad { width: calc(100vw - 8px); grid-template-columns: repeat(9, 1fr); gap: 4px; }
+    #pad button { min-height: 42px; font-size: 17px; padding: 0; border-radius: 6px; }
+    #pad button[data-act] { font-size: 14px; min-height: 38px; }
+    #pad button[data-act="erase"] { grid-column: span 4; }
+    #pad button[data-act="notes"] { grid-column: span 5; }
+    .modes { flex-wrap: wrap; width: calc(100vw - 8px); }
     #modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .modes button { min-height: 40px; font-size: 13px; padding: 3px 4px; }
     .modes .pick { flex-wrap: wrap; justify-content: center; }
@@ -380,8 +381,8 @@
 const NAME = 'sudoku';
 const PALETTE = themed({
   mode: 'dark',
-  background: '#1a1b26', foreground: '#a9b1d6', accent: '#7aa2f7', muted: '#414868',
-  red: '#f7768e', green: '#9ece6a', yellow: '#e0af68', blue: '#7aa2f7', magenta: '#ad8ee6', cyan: '#449dab', orange: '#eb927b',
+  background: '#2a1015', foreground: '#e6cfc8', accent: '#e8909a', muted: '#6b3038',
+  red: '#ff8a8a', green: '#9ece6a', yellow: '#e0b070', blue: '#7fb0e8', magenta: '#ad8ee6', cyan: '#449dab', orange: '#eb927b',
 });
 const BEST_IS = 'lower';                 // 'lower' for times and move counts: then only a won round can set it
 const formatScore = value => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, '0')}`;
