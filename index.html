@@ -38,7 +38,13 @@
   :root[data-theme="cream"] { --background: #f4ecd8; --foreground: #3b3428; --accent: #1f5f99; --yellow: #805300; --red: #b3261e; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace; }
   canvas { display: block; }
-  #hud { position: fixed; z-index: 5; inset: 16px 20px auto 20px; display: flex; justify-content: space-between; font-size: 20px; pointer-events: none; }
+  /* time, mistakes, best and Menu sit under the board, beside the round buttons: there is no header */
+  #foot { width: var(--board); display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; }
+  #hud { display: grid; grid-template-columns: minmax(10ch, auto) auto; column-gap: 8px; align-items: center; text-align: left; font-size: 13px; line-height: 1.15; }
+  #hud > span:first-child { grid-area: 1 / 1; display: flex; flex-direction: column; }
+  #hud > span:last-child { grid-area: 2 / 1; }
+  #menu-btn { grid-area: 1 / 2 / span 2; }
+  #lessonbtns { flex-basis: 100%; }
   .screen { position: fixed; z-index: 4; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
   .screen.show { display: grid; }
   .screen > div { padding: 28px 44px; border-radius: 14px; background: color-mix(in srgb, var(--background) 88%, transparent); border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); }
@@ -52,7 +58,7 @@
   #help table { margin: 12px auto; border-spacing: 20px 6px; font-size: 18px; text-align: left; }
 
   :root { --board: min(62vh, calc(100vh - 230px), 88vw, 540px); }
-  #board { position: fixed; z-index: 2; inset: 0; box-sizing: border-box; padding: 44px 0 8px; display: grid; place-items: center; opacity: 0; pointer-events: none; transition: opacity .22s ease; }
+  #board { position: fixed; z-index: 2; inset: 0; box-sizing: border-box; padding: 8px 0; display: grid; place-items: center; opacity: 0; pointer-events: none; transition: opacity .22s ease; }
   #board.show { opacity: 1; }
   #board .stack { display: flex; flex-direction: column; gap: 10px; align-items: center; pointer-events: auto; }
   #grid {
@@ -168,7 +174,7 @@
   /* touch and narrow screens */
   html, body { touch-action: manipulation; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
   #board:not(.show) .stack { pointer-events: none; }
-  #menu-btn { pointer-events: auto; font: inherit; font-size: 14px; min-width: 64px; min-height: 40px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent); background: transparent; color: var(--foreground); }
+  #menu-btn { pointer-events: auto; font: inherit; font-size: 14px; min-width: 56px; min-height: 40px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent); background: transparent; color: var(--foreground); }
   #stats > div { pointer-events: auto; max-height: 90vh; overflow-y: auto; }
   #stats table { margin: 10px auto; border-collapse: collapse; font-size: 16px; }
   #stats caption { color: var(--accent); letter-spacing: .16em; padding: 4px; }
@@ -180,15 +186,16 @@
     .kb { display: none; }
     .touch { display: revert; }
     .touch[hidden] { display: none; }
-    #hud { top: calc(8px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); align-items: center; font-size: 15px; }
+    #hud { font-size: 12px; }
     #grade { display: none; }
-    .screen { padding: calc(44px + env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    .screen { padding: calc(8px + env(safe-area-inset-top)) env(safe-area-inset-right) calc(8px + env(safe-area-inset-bottom)) env(safe-area-inset-left); }
     .screen > div {
       pointer-events: auto; box-sizing: border-box; width: min(calc(100vw - 20px), 440px); padding: 16px 12px;
-      max-height: calc(100dvh - 52px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain;
+      max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain;
     }
     .screen h1 { font-size: 40px; margin-bottom: 8px; }
     .screen p { font-size: 15px; margin: 6px 0; }
+    .screen p.credit { font-size: 12px; }
     .levels { margin: 10px 0 6px; }
     .screen .options { gap: 6px; }
     .screen .options button { padding: 4px 9px; font-size: 14px; }
@@ -205,31 +212,41 @@
   }
   .screen .act { font: inherit; font-size: 17px; padding: 8px 22px; margin: 0 4px; border-radius: 9px; cursor: pointer; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--foreground); }
   @media (orientation: portrait) and (max-width: 600px) {
-    :root { --board: 100vw; }   /* full width; a short screen scrolls to the last controls */
-    #board { padding: calc(52px + env(safe-area-inset-top)) 0 calc(6px + env(safe-area-inset-bottom)); align-content: safe center; overflow-y: auto; scrollbar-width: none; }
-    #board .stack { gap: 6px; }
+    :root { --board: 100vw; }   /* full width; a very short screen scrolls to the last controls */
+    /* top-aligned, so a hint or notice appearing underneath never moves the board */
+    #board { padding: calc(2px + env(safe-area-inset-top)) 0 calc(2px + env(safe-area-inset-bottom)); align-content: start; overflow-y: auto; scrollbar-width: none; }
+    #board .stack { gap: 4px; }
     #grid { box-sizing: border-box; border-left: 0; border-right: 0; border-radius: 0; }
     #grid > .cell:nth-child(9n) { border-right: 0; }
     #pad { width: calc(100vw - 8px); grid-template-columns: repeat(9, 1fr); gap: 4px; }
-    #pad button { min-height: 42px; font-size: 17px; padding: 0; border-radius: 6px; }
-    #pad button[data-act] { font-size: 14px; min-height: 38px; }
+    #pad button { min-height: 40px; font-size: 17px; padding: 0; border-radius: 6px; }
+    #pad button[data-act] { font-size: 13px; min-height: 36px; }
     #pad button[data-act="erase"] { grid-column: span 4; }
     #pad button[data-act="notes"] { grid-column: span 5; }
     .modes { flex-wrap: wrap; width: calc(100vw - 8px); }
     #modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-    .modes button { min-height: 40px; font-size: 13px; padding: 3px 4px; }
+    .modes button { min-height: 36px; font-size: 12px; padding: 2px; line-height: 1.15; }
+    #modes .long { display: none; }
+    #foot { width: calc(100vw - 8px); gap: 4px 6px; }
+    #roundbtns { flex: 1; min-width: 0; width: auto; gap: 6px; }
+    #roundbtns > button { flex: 1; min-height: 40px; }
+    #roundbtns:has(.pick:not([hidden])) { flex-basis: 100%; }
+    #lessonbtns { gap: 4px; }
+    #lessonbtns button { flex: 1; }
+    .hintline:empty, .notice:empty { display: none; }
     .modes .pick { flex-wrap: wrap; justify-content: center; }
     .cell .notes { inset: 1px; font-size: calc(var(--board) / 36); }
     .killer .cell .notes { inset: 26% 2px 1px; font-size: calc(var(--board) / 42); }
     .hintline, .notice { font-size: 13px; max-width: calc(100vw - 20px); }
   }
   @media (orientation: landscape) and (max-height: 520px) {
-    :root { --board: calc(100dvh - 62px - env(safe-area-inset-bottom)); }
-    #board { padding: 50px env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); align-content: safe center; overflow-y: auto; }
+    :root { --board: calc(100dvh - 18px - env(safe-area-inset-bottom)); }
+    #board { padding: 8px env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); align-content: safe center; overflow-y: auto; }
     #board .stack { display: grid; grid-template-columns: var(--board) minmax(0, 300px); column-gap: 14px; row-gap: 6px; align-content: start; }
     #board .stack > * { grid-column: 2; }
     #board .stack > #grid { grid-column: 1; grid-row: 1 / span 7; align-self: start; }
     #pad { width: 100%; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    #foot { width: 100%; }
     #pad button { min-height: 40px; font-size: 17px; padding: 0; }
     #pad button[data-act] { font-size: 13px; }
     #pad button[data-act="notes"] { grid-column: span 2; }
@@ -249,8 +266,6 @@
 <script src="./expert-bank.js"></script>
 </head>
 <body>
-<div id="hud"><span><span id="score">0:00</span> <span id="mistakes" class="dim"></span> <span id="grade" class="dim"></span></span><button type="button" id="menu-btn" class="touch" hidden>Menu</button><span class="dim">BEST <span id="best">—</span></span></div>
-
 <div id="board"><div class="stack">
   <div id="grid"></div>
   <div id="pad">
@@ -272,6 +287,8 @@
     <button type="button" data-act="undo" id="undo-btn">Undo</button>
     <button type="button" data-act="hint" id="hint-btn">Hint</button>
   </div>
+  <div id="foot">
+  <div id="hud"><span><span id="score">0:00</span> <span id="mistakes" class="dim"></span> <span id="grade" class="dim"></span></span><button type="button" id="menu-btn" class="touch" hidden>Menu</button><span class="dim">BEST <span id="best">—</span></span></div>
   <div class="modes" id="roundbtns">
     <button type="button" data-act="reset" id="reset-btn">Reset board</button>
     <button type="button" data-act="new" id="new-btn">New puzzle</button>
@@ -282,6 +299,7 @@
     <button type="button" data-act="lprev">Back a step</button>
     <button type="button" data-act="lmenu">All patterns</button>
     <button type="button" data-act="lexit">Leave tutorial</button>
+  </div>
   </div>
   <p class="hintline" id="hintline"></p>
   <p class="notice" id="notice"></p>
@@ -319,6 +337,7 @@
     <button type="button" data-option="theme">Theme: dark</button>
     <button type="button" data-option="sound" class="touch">Sound: on</button>
   </div>
+  <p class="dim credit" id="bank-credit-paused" hidden>Expert killer puzzles by <a href="https://cagepixel.com" target="_blank" rel="noopener">CagePixel (cagepixel.com)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, re-encoded</p>
   <p class="leave kb">Press <span class="key">Q</span> to go back to Game Vibes</p>
 </div></div>
 
@@ -2051,7 +2070,7 @@ function refreshKind() {
   for (const button of $('kinds').children) button.classList.toggle('on', (button.dataset.kind === 'killer') === killer);
   $('kind-rule').textContent = killer ? 'Killer: no givens. Each dashed cage adds up to its number, with no digit twice.' : '';
   $('over-kind').textContent = killer ? 'classic mode' : 'killer mode';
-  $('bank-credit').hidden = !killer;
+  $('bank-credit').hidden = $('bank-credit-paused').hidden = !killer;
   if (levelsEl) paintBands(levelsEl, killer);
 }
 
@@ -2119,13 +2138,13 @@ function sweep() {
 
 function refreshOptions() {
   for (const button of document.querySelectorAll('[data-option="flow"]')) {
-    button.textContent = `Flow mode: ${flowMode ? 'on' : 'off'}`;
+    button.innerHTML = `Flow<span class="long"> mode</span>: ${flowMode ? 'on' : 'off'}`;   // a phone hides .long
     button.classList.toggle('on', flowMode);
   }
   for (const button of document.querySelectorAll('[data-option="theme"]')) button.textContent = `Theme: ${colors.mode === 'light' ? (cream ? 'cream' : 'light') : 'dark'}`;
   for (const button of document.querySelectorAll('[data-option="sound"]')) button.textContent = `Sound: ${_muted ? 'off' : 'on'}`;
   for (const button of document.querySelectorAll('[data-option="check"]')) {
-    button.textContent = `Check errors: ${checkErrors ? 'on' : 'off'}`;
+    button.innerHTML = `Check<span class="long"> errors</span>: ${checkErrors ? 'on' : 'off'}`;
     button.classList.toggle('on', checkErrors);
   }
 }
