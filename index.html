@@ -988,11 +988,19 @@ function makePuzzle(level) {
 // Killer sudoku: no givens, only cages with a sum, no digit twice in a cage. A puzzle is dealt
 // only when the deduction-only solver below finishes it, which proves the answer is the only one.
 // Cages are [{ cells, sum }]. The same solver generates, grades and hints.
+// `size` caps a cage's cells and `singles` the one-cell cages on a board (both always hold);
+// `aim` is the number of one-cell cages the tries look for. `big` is how many cages of five or more
+// cells a board is stretched towards, when logic allows, in at most `stretch` tries. `grow` is the
+// cage size digging starts from, when smaller than `size`: large cages are slow to solve while the
+// board is still being cut, so they are joined afterwards. `join` (unset: `size`) caps the cages made
+// while toughening. `recut` lets digging move cage borders.
+// `plain` (easiest level only) keeps digging until the cage sums finish the board without the rule
+// of 45, and `pair: false` leaves lone cells for after digging.
 const KILLER_LEVELS = [
-  { name: 'Easy', band: 'small cages', want: 0, max: 0, size: 3, singles: 12 },
+  { name: 'Easy', band: 'small cages', want: 0, max: 0, size: 3, singles: 12, aim: 2, tries: 8, plain: true, pair: false },
   { name: 'Medium', band: 'locked candidates', want: 1, max: 1, size: 4, singles: 6 },
-  { name: 'Hard', band: 'pairs & triples', want: 2, max: 2, size: 4, singles: 4, tries: 20 },
-  { name: 'Expert', band: 'big cages', want: 2, max: 3, size: 5, singles: 2 },
+  { name: 'Hard', band: 'pairs & triples', want: 2, max: 2, size: 6, singles: 4, tries: 20, big: 3, grow: 4, stretch: 36 },
+  { name: 'Expert', band: 'big cages', want: 3, max: 3, size: 6, singles: 0, tries: 20, big: 3, recut: true },
 ];
 const KILLER_GRADES = ['sums & singles', 'locked candidates', 'pairs & triples', 'rows of 45'];
 const DIGIT = new Uint8Array(512);   // the highest digit in a mask
@@ -1038,9 +1046,48 @@ function killerContext(cages) {
   return { cages, cageOf, apart, houses, groups, memo: new Map() };
 }
 
+// SUM_SETS[n][total]: every set of n different digits (as a mask) that makes that total.
+const SUM_SETS = Array.from({ length: 10 }, () => []);
+for (let mask = 0; mask < 512; mask++) {
+  let total = 0;
+  for (let d = 1; d <= 9; d++) if (mask & (1 << (d - 1))) total += d;
+  (SUM_SETS[POP[mask]][total] ??= []).push(mask);
+}
+const fitSeen = new Float64Array(512), fitGood = new Uint8Array(512);
+let fitStamp = 0;
+
 // Which candidates of a group of cells with a known total are still part of some way to make it?
-// `must` is the digits every one of those ways uses.
+// `must` is the digits every one of those ways uses. Cells that can never repeat a digit (a cage,
+// cells of one house) take the short way: try each digit set, visiting each set of used digits
+// once, instead of every order of placing them. Large cages are far too slow otherwise.
 function sumSupport(apart, cells, total, cands) {
+  const count = cells.length;
+  let distinct = true;
+  for (let a = 1; a < count && distinct; a++) for (let b = 0; b < a; b++) if (!apart[cells[a] * 81 + cells[b]]) { distinct = false; break; }
+  if (distinct) {
+    const support = new Array(count).fill(0);
+    let must = ALL_DIGITS, set = 0, stamp = 0;
+    // can cells k onwards share out the digits of `set` that are not yet used?
+    const fits = (k, used) => {
+      if (k === count) return 1;
+      if (fitSeen[used] === stamp) return fitGood[used];
+      let good = 0;
+      for (let mask = cands[cells[k]] & set & ~used; mask; mask &= mask - 1) {
+        const bit = mask & -mask;
+        if (fits(k + 1, used | bit)) { support[k] |= bit; good = 1; }
+      }
+      fitSeen[used] = stamp; fitGood[used] = good;
+      return good;
+    };
+    for (set of SUM_SETS[count]?.[total] ?? []) {
+      let k = 0;
+      while (k < count && (cands[cells[k]] & set)) k++;
+      if (k < count) continue;
+      stamp = ++fitStamp;
+      if (fits(0, 0)) must &= set;
+    }
+    return { support, must };
+  }
   const n = cells.length, order = cells.map((_, k) => k).sort((a, b) => POP[cands[cells[a]]] - POP[cands[cells[b]]]);
   const low = new Array(n + 1).fill(0), high = new Array(n + 1).fill(0);
   for (let k = n - 1; k >= 0; k--) {
@@ -1071,6 +1118,10 @@ function sumSupport(apart, cells, total, cands) {
   return { support, must };
 }
 
+// which `size` of `length` places, in hintCombos order, worked out once
+const PICKS = [];
+const picks = (length, size) => PICKS[length * 4 + size] ??= hintCombos([...Array(length).keys()], size);
+
 // The next thing logic can do on this board, easiest first, or null when stuck. A step either
 // places a digit ({ cell, digit }) or crosses candidates out ({ elim: [[cell, mask]] }).
 function killerStep(ctx, g, cands, maxTier = 3) {
@@ -1089,10 +1140,11 @@ function killerStep(ctx, g, cands, maxTier = 3) {
 
   // a group's answer only changes when its own cells do, so it is kept between steps
   const support = group => {
-    let key = '';
-    for (const i of group.cells) key += `${g[i]}.${cands[i]},`;
-    let found = ctx.memo.get(group);
-    if (found?.key !== key) {
+    const cells = group.cells;
+    let found = ctx.memo.get(group), same = found !== undefined;
+    for (let k = 0; same && k < cells.length; k++) same = found.key[k] === g[cells[k]] * 512 + cands[cells[k]];
+    if (!same) {
+      const key = cells.map(i => g[i] * 512 + cands[i]);
       const open = group.cells.filter(i => !g[i]);
       const total = group.cells.reduce((sum, i) => sum - g[i], group.total);
       // a digit already placed in the group is out of the others through their candidates
@@ -1151,9 +1203,11 @@ function killerStep(ctx, g, cands, maxTier = 3) {
     for (const unit of units) {
       const live = unit.cells.filter(i => !g[i]);
       if (live.length <= size) continue;
-      for (const group of hintCombos(live, size)) {
-        const union = group.reduce((m, i) => m | cands[i], 0);
+      for (const pick of picks(live.length, size)) {
+        let union = 0;
+        for (const k of pick) union |= cands[live[k]];
         if (POP[union] !== size) continue;
+        const group = pick.map(k => live[k]);
         const elim = live.filter(i => !group.includes(i) && (cands[i] & union)).map(i => [i, cands[i] & union]);
         if (elim.length) return { tier: 2, tag: 'naked-set', digits: maskDigits(union), elim, cells: group, region: unit.cells, name: unit.name ?? 'cage' };
       }
@@ -1164,10 +1218,13 @@ function killerStep(ctx, g, cands, maxTier = 3) {
     for (const size of [2, 3]) {
       if (live.length <= size) continue;
       const open = live.reduce((m, i) => m | cands[i], 0);
-      for (const digits of hintCombos(maskDigits(open), size)) {
-        const mask = digits.reduce((m, d) => m | (1 << (d - 1)), 0);
-        const spots = live.filter(i => cands[i] & mask);
-        if (spots.length !== size) continue;
+      const unplaced = maskDigits(open);
+      for (const pick of picks(unplaced.length, size)) {
+        let mask = 0, count = 0;
+        for (const k of pick) mask |= 1 << (unplaced[k] - 1);
+        for (const i of live) if (cands[i] & mask) count++;
+        if (count !== size) continue;
+        const digits = pick.map(k => unplaced[k]), spots = live.filter(i => cands[i] & mask);
         const elim = spots.filter(i => cands[i] & ~mask).map(i => [i, cands[i] & ~mask]);
         if (elim.length) return { tier: 2, tag: 'hidden-set', digits, elim, cells: spots, region: house.cells, name: house.name };
       }
@@ -1213,7 +1270,7 @@ const touching = i => [i >= 9 ? i - 9 : -1, i < 72 ? i + 9 : -1, i % 9 ? i - 1 :
 const cageFrom = (sol, cells) => ({ cells: cells.slice().sort((a, b) => a - b), sum: cells.reduce((sum, i) => sum + sol[i], 0) });
 
 // Cut a finished grid into connected cages of up to `size` cells with no digit twice.
-function growCages(sol, size) {
+function growCages(sol, size, pair = true) {
   const taken = new Uint8Array(81), cages = [];
   for (const start of shuffled(Array.from({ length: 81 }, (_, i) => i))) {
     if (taken[start]) continue;
@@ -1226,6 +1283,43 @@ function growCages(sol, size) {
       cells.push(j); taken[j] = 1;
     }
     cages.push(cageFrom(sol, cells));
+  }
+  return pair ? pairStrays(sol, cages, size) : cages;
+}
+
+const connectedCells = cells => {
+  const reached = [cells[0]];
+  for (let k = 0; k < reached.length; k++) for (const j of touching(reached[k])) if (cells.includes(j) && !reached.includes(j)) reached.push(j);
+  return reached.length === cells.length;
+};
+const distinctDigits = (sol, cells) => new Set(cells.map(i => sol[i])).size === cells.length;
+const singleCount = cages => cages.filter(c => c.cells.length === 1).length;
+// cages that can be joined to `cage` without passing `size` cells or repeating a digit
+const joinable = (sol, cages, cage, size) => cages.filter(other => other !== cage && cage.cells.length + other.cells.length <= size
+  && other.cells.some(j => cage.cells.some(i => touching(i).includes(j)))
+  && other.cells.every(j => cage.cells.every(i => sol[i] !== sol[j])));
+const joined = (sol, cages, a, b) => [...cages.filter(c => c !== a && c !== b), cageFrom(sol, [...a.cells, ...b.cells])];
+
+// The ways a one-cell cage can take a cell from a neighbouring cage and still leave it two or more.
+function borrowings(sol, cages, one) {
+  const start = one.cells[0], out = [];
+  for (const j of shuffled(touching(start))) {
+    const from = cages.find(c => c.cells.includes(j));
+    const rest = from.cells.filter(i => i !== j);
+    if (sol[j] === sol[start] || rest.length < 2 || !connectedCells(rest)) continue;
+    out.push([...cages.filter(c => c !== one && c !== from), cageFrom(sol, [start, j]), cageFrom(sol, rest)]);
+  }
+  return out;
+}
+
+// Growing leaves cells boxed in on their own. Join each to a neighbour, or take a cell from one.
+function pairStrays(sol, cages, size) {
+  for (const start of shuffled(cages.filter(c => c.cells.length === 1).map(c => c.cells[0]))) {
+    const one = cages.find(c => c.cells.length === 1 && c.cells[0] === start);
+    if (!one) continue;
+    const near = joinable(sol, cages, one, size);
+    if (near.length) { cages = joined(sol, cages, one, near[Math.floor(random() * near.length)]); continue; }
+    cages = borrowings(sol, cages, one)[0] ?? cages;
   }
   return cages;
 }
@@ -1242,40 +1336,118 @@ function splitCage(cells, allowSingle) {
       part.push(next[Math.floor(random() * next.length)]);
     }
     const rest = cells.filter(i => !part.includes(i));
-    const reached = [rest[0]];
-    for (let k = 0; k < reached.length; k++) for (const j of touching(reached[k])) if (rest.includes(j) && !reached.includes(j)) reached.push(j);
-    if (part.length === size && reached.length === rest.length) return [part, rest];
+    if (part.length === size && connectedCells(rest)) return [part, rest];
   }
   return null;
 }
 
-// Grow cages, and while logic is stuck cut an unfinished cage in two. Start over on a new grid
-// when nothing is left to cut without giving too many digits away.
+// Move the border between an unfinished cage and a neighbour, never leaving a cell on its own.
+function recutCages(sol, cages, stuck, size) {
+  for (const cage of stuck) {
+    const near = shuffled(cages.filter(other => other !== cage && other.cells.some(j => cage.cells.some(i => touching(i).includes(j)))));
+    for (const other of near) {
+      const cells = [...cage.cells, ...other.cells];
+      const low = Math.max(2, cells.length - size), high = Math.min(size, cells.length - 2);
+      for (let attempt = 0; low <= high && attempt < 8; attempt++) {
+        const want = low + Math.floor(random() * (high - low + 1));
+        const part = [cells[Math.floor(random() * cells.length)]];
+        while (part.length < want) {
+          const next = part.flatMap(touching).filter(j => cells.includes(j) && !part.includes(j));
+          if (!next.length) break;
+          part.push(next[Math.floor(random() * next.length)]);
+        }
+        const rest = cells.filter(i => !part.includes(i));
+        const same = group => group.cells.length === part.length && group.cells.every(i => part.includes(i));
+        if (part.length !== want || same(cage) || same(other)) continue;
+        if (!connectedCells(rest) || !distinctDigits(sol, part) || !distinctDigits(sol, rest)) continue;
+        return [...cages.filter(c => c !== cage && c !== other), cageFrom(sol, part), cageFrom(sol, rest)];
+      }
+    }
+  }
+  return null;
+}
+
+// Grow cages, and while logic is stuck cut an unfinished cage in two, or move a border when a cut
+// would give too many digits away. Start over on a new grid when that does not help either.
 function digKiller(level) {
+  const context = level.plain && level.max === 0 ? sumsContext : killerContext;
   for (let attempt = 0; attempt < 200; attempt++) {
     const sol = makeSolution();
-    const cages = growCages(sol, level.size);
-    let singles = cages.filter(c => c.cells.length === 1).length;
-    while (singles <= level.singles) {
-      const result = killerSolve(killerContext(cages), level.max);
-      if (result.solved) return toughen({ solution: sol, puzzle: new Int8Array(81), cages, rank: result.tier }, level);
+    let cages = growCages(sol, level.grow ?? level.size, level.pair), recuts = 0;
+    if (singleCount(cages) > level.singles) continue;
+    for (;;) {
+      const result = killerSolve(context(cages), level.max);
+      if (result.solved) {
+        const built = { solution: sol, puzzle: new Int8Array(81), cages, rank: result.tier };
+        return toughen(absorbSingles(built, level), level);
+      }
       const stuck = shuffled(cages.filter(c => c.cells.length > 1 && c.cells.some(i => !result.values[i])))
         .sort((a, b) => b.cells.length - a.cells.length);
-      let cut = false;
+      const singles = singleCount(cages);
+      let next = null;
       for (const cage of stuck) {
         const allowSingle = cage.cells.length < 4;
         if (allowSingle && singles >= level.singles) continue;
         const parts = splitCage(cage.cells, allowSingle);
-        if (!parts) continue;
-        cages.splice(cages.indexOf(cage), 1, ...parts.map(p => cageFrom(sol, p)));
-        singles += parts.filter(p => p.length === 1).length;
-        cut = true;
+        if (!parts || singles + parts.filter(p => p.length === 1).length > level.singles) continue;
+        next = [...cages.filter(c => c !== cage), ...parts.map(p => cageFrom(sol, p))];
         break;
       }
-      if (!cut) break;
+      if (!next && level.recut && recuts++ < 30) next = recutCages(sol, cages, stuck, level.size);
+      if (!next) break;
+      cages = next;
     }
   }
   return null;
+}
+
+// The same board without the rule of 45: the cage sums are all there is to work from.
+function sumsContext(cages) {
+  const ctx = killerContext(cages);
+  ctx.groups = ctx.groups.filter(group => group.cage);
+  return ctx;
+}
+
+// Join one-cell cages to a neighbour, or grow them by a neighbour's cell, wherever logic still
+// finishes the board. On the easiest level that must not bring in the rule of 45 where the cage
+// sums were enough before, unless `loose` is set: then the rule is allowed for the one-cell cages
+// beyond that number.
+function absorbSingles(built, level) {
+  const { solution: sol } = built;
+  const absorb = (context, keep) => {
+    for (const start of shuffled(built.cages.filter(c => c.cells.length === 1).map(c => c.cells[0]))) {
+      if (singleCount(built.cages) <= keep) return;
+      const one = built.cages.find(c => c.cells.length === 1 && c.cells[0] === start);
+      if (!one) continue;
+      const joins = shuffled(joinable(sol, built.cages, one, level.size)).map(other => joined(sol, built.cages, one, other));
+      for (const cages of [...joins, ...borrowings(sol, built.cages, one)]) {
+        const result = killerSolve(context(cages), level.max);
+        if (!result.solved) continue;
+        built = { ...built, cages, rank: result.tier };
+        break;
+      }
+    }
+  };
+  const plain = level.max === 0 && killerSolve(sumsContext(built.cages), 0).solved;
+  absorb(plain ? sumsContext : killerContext, 0);
+  if (plain && level.loose !== undefined) absorb(killerContext, level.loose);
+  return built;
+}
+
+// Logic rarely leaves large cages standing while digging, so join some back into five or more.
+function stretchCages(built, level, budget = level.stretch ?? 24) {
+  const { solution: sol } = built;
+  const large = () => built.cages.filter(c => c.cells.length >= 5).length;
+  for (let attempt = 0; attempt < budget && large() < (level.big ?? 0); attempt++) {
+    const cage = built.cages[Math.floor(random() * built.cages.length)];
+    const near = cage.cells.length < 5
+      ? joinable(sol, built.cages, cage, level.size).filter(other => other.cells.length < 5 && cage.cells.length + other.cells.length >= 5) : [];
+    if (!near.length) continue;
+    const cages = joined(sol, built.cages, cage, near[Math.floor(random() * near.length)]);
+    const result = killerSolve(killerContext(cages), level.max);
+    if (result.solved && result.tier >= built.rank) built = { ...built, cages, rank: result.tier };
+  }
+  return built;
 }
 
 // The killer form of digging: join neighbouring cages, for as long as logic still finishes the
@@ -1284,13 +1456,9 @@ function toughen(built, level, budget = 40) {
   const { solution: sol } = built;
   for (let attempt = 0; attempt < budget && built.rank < level.want; attempt++) {
     const cage = built.cages[Math.floor(random() * built.cages.length)];
-    const near = built.cages.filter(other => other !== cage && cage.cells.length + other.cells.length <= level.size
-      && other.cells.some(j => cage.cells.some(i => touching(i).includes(j)))
-      && other.cells.every(j => cage.cells.every(i => sol[i] !== sol[j])));
+    const near = joinable(sol, built.cages, cage, level.join ?? level.size);
     if (!near.length) continue;
-    const other = near[Math.floor(random() * near.length)];
-    const cages = built.cages.filter(c => c !== cage && c !== other);
-    cages.push(cageFrom(sol, [...cage.cells, ...other.cells]));
+    const cages = joined(sol, built.cages, cage, near[Math.floor(random() * near.length)]);
     const result = killerSolve(killerContext(cages), level.max);
     if (result.solved) built = { ...built, cages, rank: result.tier };
   }
@@ -1303,10 +1471,11 @@ function makeKiller(level, tries = level.tries ?? 12) {
   for (let attempt = 0; attempt < tries || !best; attempt++) {
     const built = digKiller(level);
     if (!built) continue;
-    if (!best || built.rank > best.rank) best = built;
-    if (best.rank >= level.want) break;
+    const fewer = () => level.aim !== undefined && singleCount(built.cages) < singleCount(best.cages);
+    if (!best || built.rank > best.rank || (built.rank === best.rank && fewer())) best = built;
+    if (best.rank >= level.want && (level.aim === undefined || singleCount(best.cages) <= level.aim)) break;
   }
-  return best;
+  return stretchCages(best, level);
 }
 // --- killer:end ------------------------------------------------------------
 
