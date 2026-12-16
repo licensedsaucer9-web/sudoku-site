@@ -42,7 +42,9 @@
   .screen { position: fixed; z-index: 4; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
   .screen.show { display: grid; }
   .screen > div { padding: 28px 44px; border-radius: 14px; background: color-mix(in srgb, var(--background) 88%, transparent); border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); }
-  .screen button, .screen [data-click] { pointer-events: auto; }
+  .screen button, .screen [data-click], .screen a { pointer-events: auto; }
+  .screen a { color: var(--accent); }
+  .screen p.credit { font-size: 14px; }
   .screen h1 { margin: 0 0 16px; font-size: 64px; letter-spacing: 4px; color: var(--accent); }
   .screen p { margin: 8px 0; font-size: 18px; }
   .key { color: var(--accent); }
@@ -243,6 +245,8 @@
      A copy of the Game Vibes build, kept in this folder so the game installs and works
      offline on its own. A classic script, since a page opened from a file cannot load a module. -->
 <script src="./three.min.js"></script>
+<!-- The Expert killer puzzles: CagePixel, CC BY 4.0 (see CAGEPIXEL-LICENSE.md). -->
+<script src="./expert-bank.js"></script>
 </head>
 <body>
 <div id="hud"><span><span id="score">0:00</span> <span id="mistakes" class="dim"></span> <span id="grade" class="dim"></span></span><button type="button" id="menu-btn" class="touch" hidden>Menu</button><span class="dim">BEST <span id="best">—</span></span></div>
@@ -303,6 +307,7 @@
   <p class="dim kb">Flow: pick a number with the keys, click a cell or press Enter to place it</p>
   <p class="dim touch">Flow: pick a number under the board, then tap the cells it goes in</p>
   <p class="dim kb"><span class="key">F</span> flow · <span class="key">C</span> check errors · ? for all controls</p>
+  <p class="dim credit" id="bank-credit" hidden>Expert killer puzzles by <a href="https://cagepixel.com" target="_blank" rel="noopener">CagePixel (cagepixel.com)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, re-encoded</p>
 </div></div>
 
 <div id="paused" class="screen"><div>
@@ -939,7 +944,8 @@ function ratePuzzle(grid) {
 }
 
 function setGrade() {
-  grade = cages.length ? KILLER_GRADES[killerSolve(cageCtx).tier] : ratePuzzle(puzzle);
+  // bank boards are not graded here: the solver's ladder may not reach to the end of them
+  grade = !cages.length ? ratePuzzle(puzzle) : bankMatch(cages) >= 0 ? 'CagePixel' : KILLER_GRADES[killerSolve(cageCtx).tier];
   const el = $('grade');
   if (el) el.textContent = grade ? `· ${grade}` : '';
 }
@@ -1477,6 +1483,35 @@ function makeKiller(level, tries = level.tries ?? 12) {
   }
   return stretchCages(best, level);
 }
+
+// Expert killer boards are not generated: they come from EXPERT_BANK in expert-bank.js, 200
+// CagePixel Expert practice puzzles (CC BY 4.0, see CAGEPIXEL-LICENSE.md). Logic here may not
+// finish them.
+const EXPERT = 3;   // the index of Expert in KILLER_LEVELS
+
+function bankBoard(id) {
+  const [ids, sums, answer] = EXPERT_BANK[id];
+  const cages = sums.map((sum, k) => ({ sum, cells: ids.flatMap((c, i) => (c === k ? [i] : [])) }));
+  return { solution: Int8Array.from(answer, Number), puzzle: new Int8Array(81), cages };
+}
+
+// Which bank puzzle has exactly these cages (a whole partition of the grid), or -1.
+function bankMatch(list) {
+  return EXPERT_BANK.findIndex(([ids, sums]) => list.length === sums.length
+    && list.every(cage => sums[ids[cage.cells[0]]] === cage.sum && cage.cells.every(i => ids[i] === ids[cage.cells[0]])));
+}
+
+// A random puzzle not dealt yet. Once all have been, start over, but not with the latest one.
+// `seen` is what was stored, oldest first; the answer is the pick and what to store next.
+function pickExpert(seen) {
+  const all = [...EXPERT_BANK.keys()];
+  let done = Array.isArray(seen) ? [...new Set(seen.filter(id => all.includes(id)))] : [];
+  let last;
+  if (done.length === all.length) { last = done[done.length - 1]; done = []; }
+  const open = all.filter(id => id !== last && !done.includes(id));
+  const id = open[Math.floor(random() * open.length)];
+  return { id, seen: [...done, id] };
+}
 // --- killer:end ------------------------------------------------------------
 
 // --- modes -----------------------------------------------------------------
@@ -1489,17 +1524,26 @@ const cageMates = i => (cageCtx && cageCtx.cageOf[i] >= 0 ? cages[cageCtx.cageOf
 // every cell that may not hold the same digit as i
 const peerLists = i => [ROWS[(i / 9) | 0], COLS[i % 9], BOXES[boxIndex(i)], cageMates(i)];
 
-// Cages that are whole, well formed and finishable by logic.
+// Cages that are whole, well formed, and either from the Expert bank or finishable by logic.
 function validCages(list) {
   if (!Array.isArray(list)) return false;
   const all = list.flatMap(c => (Array.isArray(c?.cells) ? c.cells : [null]));
   if (all.length !== 81 || new Set(all).size !== 81 || !all.every(i => Number.isInteger(i) && i >= 0 && i < 81)) return false;
   if (!list.every(c => Number.isInteger(c.sum) && c.cells.length <= 9)) return false;
-  return killerSolve(killerContext(list)).solved;
+  return bankMatch(list) >= 0 || killerSolve(killerContext(list)).solved;
+}
+
+// The next Expert puzzle, remembering which have been dealt. A seeded round neither reads nor
+// writes that memory, so it replays the same board.
+function dealExpert() {
+  const { id, seen } = pickExpert(FIXED_SEED ? [] : saved.get('killer-expert-seen', []));
+  if (!FIXED_SEED) saved.set('killer-expert-seen', seen);
+  return bankBoard(id);
 }
 
 function deal() {
-  const built = killer ? makeKiller(KILLER_LEVELS[difficulty]) : makePuzzle(LEVELS[difficulty]);
+  const built = !killer ? makePuzzle(LEVELS[difficulty])
+    : difficulty === EXPERT ? dealExpert() : makeKiller(KILLER_LEVELS[difficulty]);
   solution = built.solution;
   puzzle = built.puzzle;
   setCages(built.cages ?? []);
@@ -2007,6 +2051,7 @@ function refreshKind() {
   for (const button of $('kinds').children) button.classList.toggle('on', (button.dataset.kind === 'killer') === killer);
   $('kind-rule').textContent = killer ? 'Killer: no givens. Each dashed cage adds up to its number, with no digit twice.' : '';
   $('over-kind').textContent = killer ? 'classic mode' : 'killer mode';
+  $('bank-credit').hidden = !killer;
   if (levelsEl) paintBands(levelsEl, killer);
 }
 
@@ -4541,7 +4586,9 @@ function requestHint() {
   // Asking again after the exact move takes it as read and goes on to what follows from it.
   if (hint && hintLevel >= 3 && hint.elim) { strike(hint.elim); hint = null; }
   if (!hint) {
-    hint = findHint() ?? { cells: [], cut: [], region: [], lines: ['Nothing new to point at — every number on the board checks out, so the next step is in your notes.'] };
+    const none = cages.length ? 'No pattern the hints know fits here — every number on the board checks out.'
+      : 'Nothing new to point at — every number on the board checks out, so the next step is in your notes.';
+    hint = findHint() ?? { cells: [], cut: [], region: [], lines: [none] };
     hintLevel = 0;
   }
   if (hintLevel < 3) hintLevel++;
