@@ -203,9 +203,11 @@
   }
   .screen .act { font: inherit; font-size: 17px; padding: 8px 22px; margin: 0 4px; border-radius: 9px; cursor: pointer; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--foreground); }
   @media (orientation: portrait) and (max-width: 600px) {
-    :root { --board: min(calc(100vw - 8px), calc(100dvh - 300px - env(safe-area-inset-top) - env(safe-area-inset-bottom))); }
-    #board { padding: calc(52px + env(safe-area-inset-top)) 0 calc(6px + env(safe-area-inset-bottom)); align-content: safe center; overflow-y: auto; }
+    :root { --board: 100vw; }   /* full width; a short screen scrolls to the last controls */
+    #board { padding: calc(52px + env(safe-area-inset-top)) 0 calc(6px + env(safe-area-inset-bottom)); align-content: safe center; overflow-y: auto; scrollbar-width: none; }
     #board .stack { gap: 6px; }
+    #grid { box-sizing: border-box; border-left: 0; border-right: 0; border-radius: 0; }
+    #grid > .cell:nth-child(9n) { border-right: 0; }
     #pad { width: calc(100vw - 8px); grid-template-columns: repeat(9, 1fr); gap: 4px; }
     #pad button { min-height: 42px; font-size: 17px; padding: 0; border-radius: 6px; }
     #pad button[data-act] { font-size: 14px; min-height: 38px; }
