@@ -102,6 +102,7 @@
     font-size: max(9px, calc(var(--board) / 52)); color: var(--foreground);
   }
   .killer .cell .notes { inset: 24% 4px 4px; font-size: calc(var(--board) / 54); }
+  #keys { display: contents; }   /* a phone lays the pad and the mode buttons out as one grid */
   #pad { width: var(--board); display: grid; grid-template-columns: repeat(9, 1fr) 1.5fr 1.5fr; gap: 6px; }
   #pad button {
     font: inherit; font-size: calc(var(--board) / 32); padding: 7px 0; border-radius: 8px; white-space: nowrap;
@@ -218,14 +219,16 @@
     #board .stack { gap: 4px; }
     #grid { box-sizing: border-box; border-left: 0; border-right: 0; border-radius: 0; }
     #grid > .cell:nth-child(9n) { border-right: 0; }
-    #pad { width: calc(100vw - 8px); grid-template-columns: repeat(9, 1fr); gap: 4px; }
+    /* 18 columns: a digit takes 2 (nine to a row), an action key 3 (all six on one row) */
+    #keys { display: grid; width: calc(100vw - 8px); grid-template-columns: repeat(18, minmax(0, 1fr)); gap: 4px; }
+    #keys > #pad, #keys > #modes { display: contents; }
     #pad button { min-height: 40px; font-size: 17px; padding: 0; border-radius: 6px; }
-    #pad button[data-act] { font-size: 13px; min-height: 36px; }
-    #pad button[data-act="erase"] { grid-column: span 4; }
-    #pad button[data-act="notes"] { grid-column: span 5; }
+    #pad button[data-digit] { grid-column: span 2; }
     .modes { flex-wrap: wrap; width: calc(100vw - 8px); }
-    #modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .modes button { min-height: 36px; font-size: 12px; padding: 2px; line-height: 1.15; }
+    #pad button[data-act], #modes button { grid-column: span 3; min-width: 0; min-height: 36px; font-size: 12px; padding: 0; border-radius: 6px; white-space: nowrap; overflow: hidden; }
+    #modes .state { display: none; }   /* the highlight says on or off */
+    :root[data-theme="cream"] #modes button.on { color: var(--accent); }
     #modes .long { display: none; }
     #foot { width: calc(100vw - 8px); gap: 4px 6px; }
     #roundbtns { flex: 1; min-width: 0; width: auto; gap: 6px; }
@@ -243,7 +246,7 @@
     :root { --board: calc(100dvh - 18px - env(safe-area-inset-bottom)); }
     #board { padding: 8px env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); align-content: safe center; overflow-y: auto; }
     #board .stack { display: grid; grid-template-columns: var(--board) minmax(0, 300px); column-gap: 14px; row-gap: 6px; align-content: start; }
-    #board .stack > * { grid-column: 2; }
+    #board .stack > *, #keys > * { grid-column: 2; }
     #board .stack > #grid { grid-column: 1; grid-row: 1 / span 7; align-self: start; }
     #pad { width: 100%; grid-template-columns: repeat(4, 1fr); gap: 5px; }
     #foot { width: 100%; }
@@ -268,6 +271,7 @@
 <body>
 <div id="board"><div class="stack">
   <div id="grid"></div>
+  <div id="keys">
   <div id="pad">
     <button type="button" data-digit="1">1</button>
     <button type="button" data-digit="2">2</button>
@@ -278,14 +282,15 @@
     <button type="button" data-digit="7">7</button>
     <button type="button" data-digit="8">8</button>
     <button type="button" data-digit="9">9</button>
-    <button type="button" data-act="erase">Erase</button>
-    <button type="button" data-act="notes" id="notes-btn">Notes</button>
+    <button type="button" data-act="erase" aria-label="Erase cell">Erase</button>
+    <button type="button" data-act="notes" id="notes-btn" aria-label="Pencil notes" aria-pressed="false">Notes</button>
   </div>
   <div class="modes" id="modes">
-    <button type="button" data-option="flow">Flow mode: on</button>
-    <button type="button" data-option="check">Check errors: off</button>
-    <button type="button" data-act="undo" id="undo-btn">Undo</button>
-    <button type="button" data-act="hint" id="hint-btn">Hint</button>
+    <button type="button" data-option="flow" aria-label="Flow mode">Flow mode: on</button>
+    <button type="button" data-option="check" aria-label="Check errors">Check errors: off</button>
+    <button type="button" data-act="undo" id="undo-btn" aria-label="Undo last move">Undo</button>
+    <button type="button" data-act="hint" id="hint-btn" aria-label="Show hint">Hint</button>
+  </div>
   </div>
   <div id="foot">
   <div id="hud"><span><span id="score">0:00</span> <span id="mistakes" class="dim"></span> <span id="grade" class="dim"></span></span><button type="button" id="menu-btn" class="touch" hidden>Menu</button><span class="dim">BEST <span id="best">—</span></span></div>
@@ -2138,14 +2143,16 @@ function sweep() {
 
 function refreshOptions() {
   for (const button of document.querySelectorAll('[data-option="flow"]')) {
-    button.innerHTML = `Flow<span class="long"> mode</span>: ${flowMode ? 'on' : 'off'}`;   // a phone hides .long
+    button.innerHTML = `Flow<span class="long"> mode</span><span class="state">: ${flowMode ? 'on' : 'off'}</span>`;   // a phone hides .long and, in the action row, .state
     button.classList.toggle('on', flowMode);
+    if (button.hasAttribute('aria-label')) button.setAttribute('aria-pressed', flowMode);
   }
   for (const button of document.querySelectorAll('[data-option="theme"]')) button.textContent = `Theme: ${colors.mode === 'light' ? (cream ? 'cream' : 'light') : 'dark'}`;
   for (const button of document.querySelectorAll('[data-option="sound"]')) button.textContent = `Sound: ${_muted ? 'off' : 'on'}`;
   for (const button of document.querySelectorAll('[data-option="check"]')) {
-    button.innerHTML = `Check<span class="long"> errors</span>: ${checkErrors ? 'on' : 'off'}`;
+    button.innerHTML = `Check<span class="long"> errors</span><span class="state">: ${checkErrors ? 'on' : 'off'}</span>`;
     button.classList.toggle('on', checkErrors);
+    if (button.hasAttribute('aria-label')) button.setAttribute('aria-pressed', checkErrors);
   }
 }
 
@@ -4766,6 +4773,7 @@ function render() {
   if (notesBtnEl) {
     notesBtnEl.classList.toggle('on', notesMode);
     notesBtnEl.textContent = 'Notes';
+    notesBtnEl.setAttribute('aria-pressed', notesMode);
   }
   if (padEl) {
     const used = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
