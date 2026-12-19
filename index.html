@@ -137,6 +137,7 @@
   .modes button:disabled { opacity: .35; cursor: default; }
   .modes .pick { display: flex; gap: 8px; }
   .modes .pick[hidden] { display: none; }
+  .modes .pick .band { display: block; font-size: 11px; opacity: .62; }
   .modes button.armed { border-color: var(--red); color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
   .modes[hidden] { display: none; }
   .notice { margin: 0; min-height: 1.2em; font-size: calc(var(--board) / 34); color: var(--accent); }
@@ -638,7 +639,11 @@ const LEVELS = [
   { name: 'Easy', givens: 44, band: 'singles', want: 0, max: 1, mirror: true },
   { name: 'Medium', givens: 27, band: 'locked candidates', want: 2, max: 2, tries: 60 },
   { name: 'Hard', givens: 25, band: 'pairs & triples', want: 3, max: 5, tries: 50 },
-  { name: 'Expert', givens: 25, band: 'wings', want: 6, max: 8, tries: 50 },
+  // Expert (`noNotes`) is solvable without filling in every candidate first: each step is a naked or
+  // hidden single, a locked candidate, an X-wing or a swordfish. No pairs, triples or Y-wing.
+  { name: 'Expert', givens: 24, band: 'X-wing & swordfish', want: 6, max: 7, tries: 400, noNotes: true },
+  // Classic only: the board starts with 1-9 noted in every empty cell, to be whittled down.
+  { name: 'Total Notes', givens: 25, band: 'all notes filled in', want: 6, max: 8, tries: 50, allNotes: true },
 ];
 const ALL_DIGITS = 0x1ff;
 const POP = new Uint8Array(512);
@@ -659,6 +664,7 @@ let difficulty = 0, grade = '';
 let killer = !FIXED_SEED && saved.get('killer', false) === true;   // the chosen mode
 let cages = [], cageCtx = null;                     // the board's own cages: none on classic and lesson boards
 const levels = () => (killer ? KILLER_LEVELS : LEVELS);
+const clampLevel = n => Math.min(levels().length - 1, Math.max(0, Number(n) | 0));
 const bestKey = () => (killer ? 'best:killer:' : 'best:') + difficulty;
 let resumeData = loadSaved();
 let solution = new Int8Array(81), puzzle = new Int8Array(81), values = new Int8Array(81), notes = new Int16Array(81);
@@ -696,6 +702,11 @@ function makeSolution() {
   }
   fill(0);
   return grid;
+}
+
+// The notes a round starts with: none, or every digit in every empty cell on a Total Notes board.
+function startNotes(puzzle, level) {
+  return Int16Array.from(puzzle, d => (level.allNotes && !d ? ALL_DIGITS : 0));
 }
 
 // How many ways the grid can be finished, stopping at `limit`. Cheap enough to run while digging.
@@ -739,7 +750,8 @@ function countSolutions(grid, limit = 2) {
 // Can the grid be finished by the techniques the hints can explain — no branching, no guessing?
 // Mirrors the hint ladder: singles, locked candidates both ways, naked pairs and triples, hidden
 // pairs, X-wing and swordfish. `trace` collects the placements in the order logic forces them.
-function logicSolve(grid, trace, tags) {
+// `noNotes` leaves out what needs full candidates: the pairs, the triples and the Y-wing.
+function logicSolve(grid, trace, tags, noNotes = false) {
   const g = Int8Array.from(grid);
   const cands = new Int16Array(81);
   const bitOf = d => (d ? 1 << (d - 1) : 0);
@@ -806,7 +818,7 @@ function logicSolve(grid, trace, tags) {
     }
 
     // naked pairs and triples
-    for (const units of [ROWS, COLS, BOXES]) {
+    for (const units of noNotes ? [] : [ROWS, COLS, BOXES]) {
       for (let u = 0; u < 9; u++) {
         const live = units[u].filter(j => !g[j] && cands[j]);
         for (const size of [2, 3]) {
@@ -823,7 +835,7 @@ function logicSolve(grid, trace, tags) {
     }
 
     // hidden pairs
-    for (const units of [ROWS, COLS, BOXES]) {
+    for (const units of noNotes ? [] : [ROWS, COLS, BOXES]) {
       for (let u = 0; u < 9; u++) {
         const live = units[u].filter(j => !g[j] && cands[j]);
         for (let d1 = 1; d1 <= 9; d1++) {
@@ -882,7 +894,7 @@ function logicSolve(grid, trace, tags) {
 
     // a Y-wing: a two-candidate pivot, and two pincers that each see it, share one of its
     // candidates, and share the same third number between them
-    for (let pivot = 0; pivot < 81; pivot++) {
+    for (let pivot = 0; pivot < (noNotes ? 0 : 81); pivot++) {
       if (g[pivot] || POP[cands[pivot]] !== 2) continue;
       const pair = digitsOf(cands[pivot]);
       const pincers = [];
@@ -955,21 +967,22 @@ function logicSolve(grid, trace, tags) {
 // What does this puzzle actually ask of you? Same ladder as the hints, so the label on the board
 // is the hardest thing you have to spot — not how many clues it happens to have.
 const RANK = ['Naked single', 'Hidden single', 'Locked candidate', 'Naked pair', 'Hidden pair', 'Naked triple', 'X-wing', 'Swordfish', 'Y-wing'];
-function puzzleRank(grid) {
+function puzzleRank(grid, noNotes) {
   const tags = [];
-  if (!logicSolve(grid, null, tags)) return -1;
+  if (!logicSolve(grid, null, tags, noNotes)) return -1;
   let rank = 0;
   for (const tag of tags) rank = Math.max(rank, RANK.indexOf(tag));
   return rank;
 }
-function ratePuzzle(grid) {
-  const rank = puzzleRank(grid);
+function ratePuzzle(grid, noNotes) {
+  const rank = puzzleRank(grid, noNotes);
   return rank < 0 ? '' : rank <= 1 ? 'singles only' : RANK[rank];
 }
 
 function setGrade() {
   // bank boards are not graded here: the solver's ladder may not reach to the end of them
-  grade = !cages.length ? ratePuzzle(puzzle) : bankMatch(cages) >= 0 ? 'CagePixel' : KILLER_GRADES[killerSolve(cageCtx).tier];
+  // an Expert board is graded by its own ladder; one saved before that rule falls back to the full one
+  grade = !cages.length ? (LEVELS[difficulty].noNotes && ratePuzzle(puzzle, true)) || ratePuzzle(puzzle) : bankMatch(cages) >= 0 ? 'CagePixel' : KILLER_GRADES[killerSolve(cageCtx).tier];
   const el = $('grade');
   if (el) el.textContent = grade ? `· ${grade}` : '';
 }
@@ -978,7 +991,7 @@ function setGrade() {
 // — a puzzle that would need a guess is never handed out. Mirrored holes dig out both halves at
 // once, which is prettier but only ever leaves singles behind, so the harder levels dig one cell
 // at a time.
-function digOnce(givens, mirror) {
+function digOnce(givens, mirror, noNotes) {
   const sol = makeSolution();
   const puz = Int8Array.from(sol);
   const order = Array.from({ length: 81 }, (_, i) => i);
@@ -991,7 +1004,7 @@ function digOnce(givens, mirror) {
     if (!puz[i] && !puz[m]) continue;
     const a = puz[i], b = puz[m];
     puz[i] = 0; puz[m] = 0;
-    if (countSolutions(puz, 2) === 1 && logicSolve(puz)) removed += mirror ? (a ? 1 : 0) + (b ? 1 : 0) : (a ? 1 : 0);
+    if (countSolutions(puz, 2) === 1 && logicSolve(puz, null, null, noNotes)) removed += mirror ? (a ? 1 : 0) + (b ? 1 : 0) : (a ? 1 : 0);
     else { puz[i] = a; puz[m] = b; }
   }
   return { solution: sol, puzzle: puz };
@@ -1004,8 +1017,8 @@ function makePuzzle(level) {
   const tries = level.tries ?? 14;
   let best = null, bestScore = -Infinity;
   for (let attempt = 0; attempt < tries; attempt++) {
-    const built = digOnce(level.givens, !!level.mirror);
-    const rank = puzzleRank(built.puzzle);
+    const built = digOnce(level.givens, !!level.mirror, level.noNotes);
+    const rank = puzzleRank(built.puzzle, level.noNotes);
     const inside = rank >= low && rank <= high;
     const score = inside ? 100 - rank : -Math.abs(rank - low) - (rank > high ? 0.5 : 0);
     if (score > bestScore) { best = built; bestScore = score; }
@@ -1894,8 +1907,8 @@ function build() {
   });
 
   if (resumeData) {
-    difficulty = Math.min(LEVELS.length - 1, Math.max(0, Number(resumeData.difficulty) | 0));
     killer = resumeData.killer === true;
+    difficulty = clampLevel(resumeData.difficulty);
   }
   refreshKind();
   refreshLevels();
@@ -1936,7 +1949,7 @@ function reset() {
   deal();
   counted = false;
   values = Int8Array.from(puzzle);
-  notes = new Int16Array(81);
+  notes = startNotes(puzzle, levels()[difficulty]);
   elapsed = 0; mistakes = 0; score = 0;
   sel = 40;
   for (let i = 0; i < 81; i++) if (!puzzle[i]) { sel = i; break; }
@@ -1947,8 +1960,8 @@ function reset() {
 }
 
 function applySaved(s) {
-  difficulty = Math.min(LEVELS.length - 1, Math.max(0, Number(s.difficulty) | 0));
   killer = s.killer === true;
+  difficulty = clampLevel(s.difficulty);
   setCages(killer ? s.cages : []);
   puzzle = Int8Array.from(s.puzzle);
   solution = Int8Array.from(s.solution);
@@ -1972,7 +1985,7 @@ function applySaved(s) {
 function resetBoard() {
   if (state !== 'playing') return;
   values = Int8Array.from(puzzle);
-  notes = new Int16Array(81);
+  notes = startNotes(puzzle, levels()[difficulty]);
   freshStart();
 }
 
@@ -1981,7 +1994,7 @@ function newPuzzle() {
   deal();
   counted = false;
   values = Int8Array.from(puzzle);
-  notes = new Int16Array(81);
+  notes = startNotes(puzzle, levels()[difficulty]);
   setGrade();
   freshStart();
 }
@@ -2057,7 +2070,11 @@ function paintNewPick() {
 }
 
 function paintBands(target, forKiller) {
-  target.querySelectorAll('.band').forEach((el, k) => { el.textContent = (forKiller ? KILLER_LEVELS : LEVELS)[k].band; });
+  target.querySelectorAll('.band').forEach((el, k) => {
+    const level = (forKiller ? KILLER_LEVELS : LEVELS)[k];
+    el.parentElement.hidden = !level;          // Total Notes is classic only
+    el.textContent = level?.band ?? '';
+  });
 }
 
 function setKind(value) {
@@ -2066,7 +2083,9 @@ function setKind(value) {
   saved.set('killer', killer);
   resumeData = null;
   saved.remove('state');
+  difficulty = clampLevel(difficulty);
   refreshKind();
+  refreshLevels();
   refreshBest();
   sound(killer ? 660 : 520, 0.06, 'triangle', killer ? 660 : 520, 0.05);
 }
@@ -2093,7 +2112,7 @@ function refreshRoundButtons() {
 }
 
 function setDifficulty(index) {
-  difficulty = (index + LEVELS.length) % LEVELS.length;
+  difficulty = (index + levels().length) % levels().length;
   resumeData = null;
   saved.remove('state');
   refreshLevels();
@@ -4300,8 +4319,9 @@ function findHint() {
     };
   }
 
-  // 2. a note the board already disproves
-  for (const i of empties) {
+  // 2. a note the board already disproves. Not on a Total Notes board: it starts with hundreds of
+  // them, and naming one per hint would bury every technique.
+  for (const i of !cages.length && LEVELS[difficulty].allNotes ? [] : empties) {
     for (let d = 1; d <= 9; d++) {
       if (!(notes[i] & (1 << (d - 1))) || has(i, d)) continue;
       let blocker = -1;
