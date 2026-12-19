@@ -97,9 +97,12 @@
   /* killer cages: a dashed outline inside the cells, open towards cage-mates, sum in the first cell */
   .cage { position: absolute; pointer-events: none; display: none; border: 0 dashed color-mix(in srgb, var(--foreground) 60%, transparent); }
   .killer .cage { display: block; }
+  .cage .sum:empty { display: none; }
   .cage .sum {
-    position: absolute; left: 1px; top: 0; line-height: 1; font-weight: 400; text-shadow: none;
-    font-size: max(9px, calc(var(--board) / 52)); color: var(--foreground);
+    position: absolute; left: 1px; top: 1px; line-height: 1; font-weight: 400; text-shadow: none;
+    font-size: max(10px, calc(var(--board) / 52)); color: var(--foreground);
+    /* its own backing, so the dashed border does not run through the figures */
+    padding: 0 1px; background: var(--background); border-radius: 2px;
   }
   .killer .cell .notes { inset: 24% 4px 4px; font-size: calc(var(--board) / 54); }
   #keys { display: contents; }   /* a phone lays the pad and the mode buttons out as one grid */
@@ -216,7 +219,7 @@
   @media (orientation: portrait) and (max-width: 600px) {
     :root { --board: 100vw; }   /* full width; a very short screen scrolls to the last controls */
     /* top-aligned, so a hint or notice appearing underneath never moves the board */
-    #board { padding: calc(2px + env(safe-area-inset-top)) 0 calc(2px + env(safe-area-inset-bottom)); align-content: start; overflow-y: auto; scrollbar-width: none; }
+    #board { padding: calc(2px + env(safe-area-inset-top)) 0 calc(2px + env(safe-area-inset-bottom)); align-content: start; overflow-y: auto; overscroll-behavior: none; scrollbar-width: none; }
     #board .stack { gap: 4px; }
     #grid { box-sizing: border-box; border-left: 0; border-right: 0; border-radius: 0; }
     #grid > .cell:nth-child(9n) { border-right: 0; }
@@ -240,8 +243,13 @@
     .hintline:empty, .notice:empty { display: none; }
     .modes .pick { flex-wrap: wrap; justify-content: center; }
     .cell .notes { inset: 1px; font-size: calc(var(--board) / 36); }
-    .killer .cell .notes { inset: 26% 2px 1px; font-size: calc(var(--board) / 42); }
+    .killer .cell .notes { inset: 31% 2px 1px; font-size: calc(var(--board) / 42); }
     .hintline, .notice { font-size: 13px; max-width: calc(100vw - 20px); }
+  }
+  /* Added to the home screen, the page runs under a see-through status bar, and iOS softens what
+     sits just below it. Keep the top row, with its small cage sums, clear of that edge. */
+  @media (display-mode: standalone) and (orientation: portrait) and (max-width: 600px) {
+    #board { padding-top: calc(12px + env(safe-area-inset-top)); }
   }
   @media (orientation: landscape) and (max-height: 520px) {
     :root { --board: calc(100dvh - 18px - env(safe-area-inset-bottom)); }
@@ -258,7 +266,7 @@
     #modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; }
     .modes button { min-height: 36px; font-size: 13px; }
     .cell .notes { inset: 1px; font-size: calc(var(--board) / 36); }
-    .killer .cell .notes { inset: 26% 2px 1px; font-size: calc(var(--board) / 42); }
+    .killer .cell .notes { inset: 31% 2px 1px; font-size: calc(var(--board) / 42); }
     .hintline, .notice { font-size: 13px; }
   }
 </style>
@@ -642,7 +650,7 @@ const LEVELS = [
   // Expert (`noNotes`) is solvable without filling in every candidate first: each step is a naked or
   // hidden single, a locked candidate, an X-wing or a swordfish. No pairs, triples or Y-wing.
   { name: 'Expert', givens: 24, band: 'X-wing & swordfish', want: 6, max: 7, tries: 400, noNotes: true },
-  // Classic only: the board starts with 1-9 noted in every empty cell, to be whittled down.
+  // The board starts with 1-9 noted in every empty cell, to be whittled down.
   { name: 'Total Notes', givens: 25, band: 'all notes filled in', want: 6, max: 8, tries: 50, allNotes: true },
 ];
 const ALL_DIGITS = 0x1ff;
@@ -1043,7 +1051,11 @@ const KILLER_LEVELS = [
   { name: 'Easy', band: 'small cages', want: 0, max: 0, size: 3, singles: 12, aim: 2, tries: 8, plain: true, pair: false },
   { name: 'Medium', band: 'locked candidates', want: 1, max: 1, size: 4, singles: 6 },
   { name: 'Hard', band: 'pairs & triples', want: 2, max: 2, size: 6, singles: 4, tries: 20, big: 3, grow: 4, stretch: 36 },
-  { name: 'Expert', band: 'big cages', want: 3, max: 3, size: 6, singles: 0, tries: 20, big: 3, recut: true },
+  // Expert boards come from the bank. `noSets`: each is solvable without filling in every
+  // candidate first, so its solver (and Hint) leaves out the pairs and triples.
+  { name: 'Expert', band: 'no notes needed', noSets: true },
+  // Generated, on the full ladder; starts with 1-9 noted in every cell, to be whittled down.
+  { name: 'Total Notes', band: 'all notes filled in', want: 3, max: 3, size: 6, singles: 0, tries: 20, big: 3, recut: true, allNotes: true },
 ];
 const KILLER_GRADES = ['sums & singles', 'locked candidates', 'pairs & triples', 'rows of 45'];
 const DIGIT = new Uint8Array(512);   // the highest digit in a mask
@@ -1167,7 +1179,11 @@ const picks = (length, size) => PICKS[length * 4 + size] ??= hintCombos([...Arra
 
 // The next thing logic can do on this board, easiest first, or null when stuck. A step either
 // places a digit ({ cell, digit }) or crosses candidates out ({ elim: [[cell, mask]] }).
-function killerStep(ctx, g, cands, maxTier = 3) {
+// With `sets` false it is the Expert ladder, which needs no full set of candidates: cage
+// combinations (matching digits to the cells of one cage or 45 group), naked and hidden singles,
+// locked candidates, and the rule of 45 on one house or 2-4 rows or columns. No naked or hidden
+// pairs or triples, no Y-wing.
+function killerStep(ctx, g, cands, maxTier = 3, sets = true) {
   for (let i = 0; i < 81; i++) {
     if (!g[i] && POP[cands[i]] === 1) return { tier: 0, tag: 'naked', cell: i, digit: DIGIT[cands[i]], region: BOXES[boxIndex(i)] };
   }
@@ -1242,7 +1258,7 @@ function killerStep(ctx, g, cands, maxTier = 3) {
 
   // naked and hidden pairs and triples, in houses and in cages
   const units = [...ctx.houses, ...ctx.cages];
-  for (const size of [2, 3]) {
+  for (const size of sets ? [2, 3] : []) {
     for (const unit of units) {
       const live = unit.cells.filter(i => !g[i]);
       if (live.length <= size) continue;
@@ -1258,7 +1274,7 @@ function killerStep(ctx, g, cands, maxTier = 3) {
   }
   for (const house of ctx.houses) {
     const live = house.cells.filter(i => !g[i]);
-    for (const size of [2, 3]) {
+    for (const size of sets ? [2, 3] : []) {
       if (live.length <= size) continue;
       const open = live.reduce((m, i) => m | cands[i], 0);
       const unplaced = maskDigits(open);
@@ -1285,11 +1301,11 @@ function killerStep(ctx, g, cands, maxTier = 3) {
 }
 
 // Solve by logic alone. `tier` is the hardest rung that was needed.
-function killerSolve(ctx, maxTier = 3) {
+function killerSolve(ctx, maxTier = 3, sets = true) {
   const g = new Int8Array(81), cands = new Int16Array(81).fill(ALL_DIGITS);
   let tier = 0, left = 81;
   while (left) {
-    const step = killerStep(ctx, g, cands, maxTier);
+    const step = killerStep(ctx, g, cands, maxTier, sets);
     if (!step) break;
     tier = Math.max(tier, step.tier);
     if (step.elim) {
@@ -2072,8 +2088,7 @@ function paintNewPick() {
 function paintBands(target, forKiller) {
   target.querySelectorAll('.band').forEach((el, k) => {
     const level = (forKiller ? KILLER_LEVELS : LEVELS)[k];
-    el.parentElement.hidden = !level;          // Total Notes is classic only
-    el.textContent = level?.band ?? '';
+    el.textContent = level.band;
   });
 }
 
@@ -4321,7 +4336,7 @@ function findHint() {
 
   // 2. a note the board already disproves. Not on a Total Notes board: it starts with hundreds of
   // them, and naming one per hint would bury every technique.
-  for (const i of !cages.length && LEVELS[difficulty].allNotes ? [] : empties) {
+  for (const i of (cages.length ? KILLER_LEVELS : LEVELS)[difficulty].allNotes ? [] : empties) {
     for (let d = 1; d <= 9; d++) {
       if (!(notes[i] & (1 << (d - 1))) || has(i, d)) continue;
       let blocker = -1;
@@ -4596,7 +4611,7 @@ function killerHint() {
       cands[i] = candidateMask(values, i) & ~struck[i];
       for (const j of cageMates(i)) if (values[j]) cands[i] &= ~(1 << (values[j] - 1));
     }
-    const step = killerStep(cageCtx, values, cands);
+    const step = killerStep(cageCtx, values, cands, 3, !KILLER_LEVELS[difficulty].noSets);
     if (!step) return null;
     if (!step.elim) return killerWords(step, [], [step.cell]);
     const open = step.elim.filter(([j, mask]) => !notes[j] || (notes[j] & mask));

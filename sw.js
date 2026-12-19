@@ -1,6 +1,6 @@
 // Service worker: caches the app shell so the game opens offline.
 // Bump VERSION when the precached files change.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = 'sonniku-sudoku-' + VERSION;
 const PRECACHE = [ './', './index.html', './manifest.webmanifest', './three.min.js', './expert-bank.js', './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png' ];
 const NETWORK_TIMEOUT_MS = 4000;
