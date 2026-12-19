@@ -650,7 +650,7 @@ const LEVELS = [
   // Expert (`noNotes`) is solvable without filling in every candidate first: each step is a naked or
   // hidden single, a locked candidate, an X-wing or a swordfish. No pairs, triples or Y-wing.
   { name: 'Expert', givens: 24, band: 'X-wing & swordfish', want: 6, max: 7, tries: 400, noNotes: true },
-  // The board starts with 1-9 noted in every empty cell, to be whittled down.
+  // The board starts with every possible digit noted in each empty cell, to be whittled down.
   { name: 'Total Notes', givens: 25, band: 'all notes filled in', want: 6, max: 8, tries: 50, allNotes: true },
 ];
 const ALL_DIGITS = 0x1ff;
@@ -712,9 +712,30 @@ function makeSolution() {
   return grid;
 }
 
-// The notes a round starts with: none, or every digit in every empty cell on a Total Notes board.
-function startNotes(puzzle, level) {
-  return Int16Array.from(puzzle, d => (level.allNotes && !d ? ALL_DIGITS : 0));
+// The notes a round starts with: none, or on a Total Notes board every digit the givens and cages
+// still allow. One pass only: a digit goes if a given in the cell's row, column or box holds it, or if
+// no way of making the cage's sum can put it there. Nothing is carried on from what that leaves.
+function startNotes(puzzle, level, cages = []) {
+  const notes = new Int16Array(81);
+  if (!level.allNotes) return notes;
+  const used = new Int16Array(81);
+  for (const units of [ROWS, COLS, BOXES, cages.map(c => c.cells)]) {
+    for (const cells of units) {
+      const held = cells.reduce((m, i) => m | (puzzle[i] ? 1 << (puzzle[i] - 1) : 0), 0);
+      for (const i of cells) used[i] |= held;
+    }
+  }
+  const cands = Int16Array.from(puzzle, (d, i) => (d ? 1 << (d - 1) : ALL_DIGITS & ~used[i]));
+  const fit = cands.slice();
+  if (cages.length) {
+    const { apart } = killerContext(cages);
+    for (const cage of cages) {
+      const { support } = sumSupport(apart, cage.cells, cage.sum, cands);
+      cage.cells.forEach((i, k) => { fit[i] = support[k]; });
+    }
+  }
+  for (let i = 0; i < 81; i++) if (!puzzle[i]) notes[i] = fit[i];
+  return notes;
 }
 
 // How many ways the grid can be finished, stopping at `limit`. Cheap enough to run while digging.
@@ -1054,7 +1075,7 @@ const KILLER_LEVELS = [
   // Expert boards come from the bank. `noSets`: each is solvable without filling in every
   // candidate first, so its solver (and Hint) leaves out the pairs and triples.
   { name: 'Expert', band: 'no notes needed', noSets: true },
-  // Generated, on the full ladder; starts with 1-9 noted in every cell, to be whittled down.
+  // Generated, on the full ladder; starts with every digit its cage allows noted, to be whittled down.
   { name: 'Total Notes', band: 'all notes filled in', want: 3, max: 3, size: 6, singles: 0, tries: 20, big: 3, recut: true, allNotes: true },
 ];
 const KILLER_GRADES = ['sums & singles', 'locked candidates', 'pairs & triples', 'rows of 45'];
@@ -1965,7 +1986,7 @@ function reset() {
   deal();
   counted = false;
   values = Int8Array.from(puzzle);
-  notes = startNotes(puzzle, levels()[difficulty]);
+  notes = startNotes(puzzle, levels()[difficulty], cages);
   elapsed = 0; mistakes = 0; score = 0;
   sel = 40;
   for (let i = 0; i < 81; i++) if (!puzzle[i]) { sel = i; break; }
@@ -2001,7 +2022,7 @@ function applySaved(s) {
 function resetBoard() {
   if (state !== 'playing') return;
   values = Int8Array.from(puzzle);
-  notes = startNotes(puzzle, levels()[difficulty]);
+  notes = startNotes(puzzle, levels()[difficulty], cages);
   freshStart();
 }
 
@@ -2010,7 +2031,7 @@ function newPuzzle() {
   deal();
   counted = false;
   values = Int8Array.from(puzzle);
-  notes = startNotes(puzzle, levels()[difficulty]);
+  notes = startNotes(puzzle, levels()[difficulty], cages);
   setGrade();
   freshStart();
 }
@@ -4334,8 +4355,8 @@ function findHint() {
     };
   }
 
-  // 2. a note the board already disproves. Not on a Total Notes board: it starts with hundreds of
-  // them, and naming one per hint would bury every technique.
+  // 2. a note the board already disproves. Not on a Total Notes board: a round saved before its start
+  // notes were pruned holds hundreds of them, and naming one per hint would bury every technique.
   for (const i of (cages.length ? KILLER_LEVELS : LEVELS)[difficulty].allNotes ? [] : empties) {
     for (let d = 1; d <= 9; d++) {
       if (!(notes[i] & (1 << (d - 1))) || has(i, d)) continue;
