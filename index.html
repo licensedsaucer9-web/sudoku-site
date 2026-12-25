@@ -124,6 +124,10 @@
   #pad button:hover { background: color-mix(in srgb, var(--accent) 22%, var(--background)); }
   #pad button.on { background: var(--accent); color: var(--background); border-color: var(--accent); }
   #pad button.done { color: transparent; border-color: transparent; background: transparent; pointer-events: none; }
+  /* how many of the digit are still to place, from paintPad(); in the full colour of the digit, since a fainter one is hard to read on light themes */
+  #pad button[data-digit] { line-height: 1.1; padding: 5px 0 4px; }
+  #pad button[data-digit]::after { content: attr(data-left); display: block; font-size: max(11px, calc(var(--board) / 52)); line-height: 1.1; }
+  #pad button.done::after { content: none; }
   .levels { display: flex; gap: 8px; justify-content: center; margin: 18px 0 8px; flex-wrap: wrap; }
   .levels button {
     font: inherit; font-size: 18px; padding: 8px 18px; border-radius: 9px; cursor: pointer;
@@ -243,7 +247,7 @@
     #keys { display: grid; width: calc(100vw - 8px); grid-template-columns: repeat(18, minmax(0, 1fr)); gap: 4px; }
     #keys > #pad, #keys > #modes { display: contents; }
     #pad button { min-height: 40px; font-size: 17px; padding: 0; border-radius: 6px; }
-    #pad button[data-digit] { grid-column: span 2; }
+    #pad button[data-digit] { grid-column: span 2; padding: 0; }
     .modes { flex-wrap: wrap; width: calc(100vw - 8px); }
     .modes button { min-height: 36px; font-size: 12px; padding: 2px; line-height: 1.15; }
     #pad button[data-act], #modes button { grid-column: span 3; min-width: 0; min-height: 36px; font-size: 12px; padding: 0; border-radius: 6px; white-space: nowrap; overflow: hidden; }
@@ -276,6 +280,7 @@
     #pad { width: 100%; grid-template-columns: repeat(4, 1fr); gap: 5px; }
     #foot { width: 100%; }
     #pad button { min-height: 40px; font-size: 17px; padding: 0; }
+    #pad button[data-digit] { padding: 0; }
     #pad button[data-act] { font-size: 13px; }
     #pad button[data-act="notes"] { grid-column: span 2; }
     .modes { flex-wrap: wrap; }
@@ -441,7 +446,7 @@
 const NAME = 'sudoku';
 // The release shown on the title and pause screens, so a phone can tell which build it has cached.
 // Add 0.1 before each publish (README.md, "Publishing"). Not the cache VERSION in sw.js.
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 for (const el of document.querySelectorAll('[data-version]')) el.textContent = 'v' + APP_VERSION;
 const PALETTE = themed({
   mode: 'dark',
@@ -4923,6 +4928,22 @@ function openStats() {
 
 let paintedCages = null;
 
+// The digits under the board, each with how many of it are left to place. A finished digit leaves an empty key.
+function paintPad() {
+  for (const button of padEl.children) {
+    if (!button.dataset.digit) continue;
+    const d = Number(button.dataset.digit);
+    const left = Math.max(0, 9 - countValue(d));             // a wrong entry can make ten of a digit
+    const spent = left === 0;                                // all 9 of that digit are on the grid
+    button.classList.toggle('done', spent);
+    button.classList.toggle('on', flowMode && picked === d);
+    const label = spent ? '' : String(d);
+    if (button.textContent !== label) button.textContent = label;
+    button.dataset.left = left;
+    button.setAttribute('aria-label', `${d}, ${left} left`);
+  }
+}
+
 function render() {
   if (paintedCages !== cages) { paintedCages = cages; paintCages(); }
   const mates = cageMates(sel);
@@ -4982,19 +5003,7 @@ function render() {
     notesBtnEl.textContent = 'Notes';
     notesBtnEl.setAttribute('aria-pressed', notesMode);
   }
-  if (padEl) {
-    const used = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    for (let i = 0; i < 81; i++) if (values[i]) used[values[i]]++;
-    for (const button of padEl.children) {
-      if (!button.dataset.digit) continue;
-      const d = Number(button.dataset.digit);
-      const spent = used[d] >= 9;                              // all 9 of that digit are on the grid
-      button.classList.toggle('done', spent);
-      button.classList.toggle('on', flowMode && picked === d);
-      const label = spent ? '' : String(d);
-      if (button.textContent !== label) button.textContent = label;
-    }
-  }
+  if (padEl) paintPad();
   if (undoBtnEl) undoBtnEl.disabled = undoStack.length === 0;
   if (hintLineEl) {
     if (lesson) {
