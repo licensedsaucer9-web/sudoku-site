@@ -340,6 +340,7 @@
   <p class="dim touch">Flow: pick a number under the board, then tap the cells it goes in</p>
   <p class="dim kb"><span class="key">F</span> flow · <span class="key">C</span> check errors · ? for all controls</p>
   <p class="dim credit" id="bank-credit" hidden>Expert killer puzzles by <a href="https://cagepixel.com" target="_blank" rel="noopener">CagePixel (cagepixel.com)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, re-encoded</p>
+  <p class="dim credit" data-version></p>
 </div></div>
 
 <div id="paused" class="screen"><div>
@@ -353,6 +354,7 @@
   </div>
   <p class="dim credit" id="bank-credit-paused" hidden>Expert killer puzzles by <a href="https://cagepixel.com" target="_blank" rel="noopener">CagePixel (cagepixel.com)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, re-encoded</p>
   <p class="leave kb">Press <span class="key">Q</span> to go back to Game Vibes</p>
+  <p class="dim credit" data-version></p>
 </div></div>
 
 <div id="over" class="screen"><div>
@@ -419,6 +421,10 @@
 // every colour in the game from PALETTE.
 // =============================================================================
 const NAME = 'sudoku';
+// The release shown on the title and pause screens, so a phone can tell which build it has cached.
+// Add 0.1 before each publish (README.md, "Publishing"). Not the cache VERSION in sw.js.
+const APP_VERSION = '1.1';
+for (const el of document.querySelectorAll('[data-version]')) el.textContent = 'v' + APP_VERSION;
 const PALETTE = themed({
   mode: 'dark',
   background: '#2a1015', foreground: '#e6cfc8', accent: '#e8909a', muted: '#6b3038',
