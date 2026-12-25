@@ -563,6 +563,7 @@ let _inStep = false;
 const isHeld = action => ACTIONS[action].some(code => _held.has(code));
 const wasPressed = action => ACTIONS[action].some(code => (_inStep ? _stepPressed : _pressed).has(code));
 addEventListener('keydown', event => {
+  if (event.ctrlKey || event.metaKey || event.altKey) { _unlockSound(); return; }   // browser shortcuts are not moves
   if (Object.values(ACTIONS).flat().includes(event.code)) event.preventDefault();
   const moving = ['left', 'right', 'up', 'down'].some(action => ACTIONS[action].includes(event.code));
   if (!event.repeat || (KEY_REPEAT && moving)) { _pressed.add(event.code); _stepPressed.add(event.code); }
@@ -646,7 +647,9 @@ let _helpFrom = 'title', _statsFrom = 'title';
 const LEVELS = [
   { name: 'Easy', givens: 44, band: 'singles', want: 0, max: 1, mirror: true },
   { name: 'Medium', givens: 27, band: 'locked candidates', want: 2, max: 2, tries: 60 },
-  { name: 'Hard', givens: 25, band: 'pairs & triples', want: 3, max: 5, tries: 50 },
+  // Only Total Notes may need full candidates. Hard is Medium's technique asked for more often:
+  // `locked` is the fewest locked-candidate steps on the way through.
+  { name: 'Hard', givens: 25, band: '4+ locked candidates', want: 2, max: 2, locked: 4, tries: 120, noNotes: true },
   // Expert (`noNotes`) is solvable without filling in every candidate first: each step is a naked or
   // hidden single, a locked candidate, an X-wing or a swordfish. No pairs, triples or Y-wing.
   { name: 'Expert', givens: 24, band: 'X-wing & swordfish', want: 6, max: 7, tries: 400, noNotes: true },
@@ -1003,6 +1006,11 @@ function puzzleRank(grid, noNotes) {
   for (const tag of tags) rank = Math.max(rank, RANK.indexOf(tag));
   return rank;
 }
+function lockedSteps(grid, noNotes) {
+  const tags = [];
+  logicSolve(grid, null, tags, noNotes);
+  return tags.filter(tag => tag === 'Locked candidate').length;
+}
 function ratePuzzle(grid, noNotes) {
   const rank = puzzleRank(grid, noNotes);
   return rank < 0 ? '' : rank <= 1 ? 'singles only' : RANK[rank];
@@ -1040,16 +1048,19 @@ function digOnce(givens, mirror, noNotes) {
 }
 
 // Deal inside the level's band: dig until a board really needs a technique in range, and if the
-// budget runs out keep the closest one. The grade on the HUD always states what you actually got.
+// budget runs out keep the closest easier one. A board that needs more than the level allows is never
+// kept. The grade on the HUD always states what you actually got.
 function makePuzzle(level) {
   const low = level.want ?? 0, high = level.max ?? RANK.length - 1;
   const tries = level.tries ?? 14;
   let best = null, bestScore = -Infinity;
-  for (let attempt = 0; attempt < tries; attempt++) {
+  for (let attempt = 0; attempt < tries || !best; attempt++) {
     const built = digOnce(level.givens, !!level.mirror, level.noNotes);
     const rank = puzzleRank(built.puzzle, level.noNotes);
-    const inside = rank >= low && rank <= high;
-    const score = inside ? 100 - rank : -Math.abs(rank - low) - (rank > high ? 0.5 : 0);
+    if (rank > high) continue;
+    const locked = level.locked ? lockedSteps(built.puzzle, level.noNotes) : 0;
+    const inside = rank >= low && locked >= (level.locked ?? 0);
+    const score = inside ? 100 - rank : rank - low + locked / 100;
     if (score > bestScore) { best = built; bestScore = score; }
     if (inside) break;
   }
@@ -1071,7 +1082,9 @@ function makePuzzle(level) {
 const KILLER_LEVELS = [
   { name: 'Easy', band: 'small cages', want: 0, max: 0, size: 3, singles: 12, aim: 2, tries: 8, plain: true, pair: false },
   { name: 'Medium', band: 'locked candidates', want: 1, max: 1, size: 4, singles: 6 },
-  { name: 'Hard', band: 'pairs & triples', want: 2, max: 2, size: 6, singles: 4, tries: 20, big: 3, grow: 4, stretch: 36 },
+  // Shaped like most of the Expert bank: larger cages, no one-cell cages, and nothing past locked
+  // candidates (91% of the bank stops there too).
+  { name: 'Hard', band: 'large cages', want: 1, max: 1, size: 6, singles: 0, tries: 20, big: 4, grow: 4, stretch: 60, noSets: true },
   // Expert boards come from the bank. `noSets`: each is solvable without filling in every
   // candidate first, so its solver (and Hint) leaves out the pairs and triples.
   { name: 'Expert', band: 'no notes needed', noSets: true },
@@ -1692,6 +1705,11 @@ const currentStreak = (stats, today) => (stats.streak.last !== null && dayNumber
 
 // --- saving ----------------------------------------------------------------
 
+// A fixed-seed replay leaves the player's own unfinished game and best times alone.
+function clearSaved() {
+  if (!FIXED_SEED) saved.remove('state');
+}
+
 function loadSaved() {
   if (FIXED_SEED) return null;
   const s = saved.get('state', null);
@@ -1817,6 +1835,12 @@ function build() {
     persist();
   });
   gridEl.addEventListener('contextmenu', event => event.preventDefault());
+  // A held finger must do no more than a tap: cancelling the touch stops the phone's own long-press gesture
+  // and its haptic tick. pointerdown still fires; the click that no longer follows is what woke the sound.
+  for (const el of [gridEl, padEl]) {
+    el.addEventListener('touchstart', event => event.preventDefault(), { passive: false });
+    el.addEventListener('touchend', _unlockSound);
+  }
   padEl.addEventListener('pointerdown', event => {
     const button = event.target.closest('button');
     if (!button || state !== 'playing') return;
@@ -1993,7 +2017,7 @@ function reset() {
   refreshBest();
   setGrade();
   render();
-  saved.remove('state');
+  clearSaved();
 }
 
 function applySaved(s) {
@@ -2116,9 +2140,9 @@ function paintBands(target, forKiller) {
 function setKind(value) {
   if (value === killer) return;
   killer = value;
-  saved.set('killer', killer);
+  if (!FIXED_SEED) saved.set('killer', killer);
   resumeData = null;
-  saved.remove('state');
+  clearSaved();
   difficulty = clampLevel(difficulty);
   refreshKind();
   refreshLevels();
@@ -2150,7 +2174,7 @@ function refreshRoundButtons() {
 function setDifficulty(index) {
   difficulty = (index + levels().length) % levels().length;
   resumeData = null;
-  saved.remove('state');
+  clearSaved();
   refreshLevels();
   refreshBest();
   sound(520 + difficulty * 80, 0.06, 'triangle', 520 + difficulty * 80, 0.05);
@@ -2189,7 +2213,7 @@ function setCheck(value) {
 function sweep() {
   let wrong = 0;
   for (let i = 0; i < 81; i++) if (values[i] && values[i] !== solution[i]) wrong++;
-  mistakes = wrong;
+  mistakes = Math.max(mistakes, wrong);   // a mistake that was corrected still counts
   if (wrong) {
     sound(300, 0.2, 'sawtooth', 180, 0.05);
     noise(0.18, 0.07, 600);
@@ -4336,6 +4360,8 @@ function findHint() {
     cands.set(i, set);
   }
   const empties = [...cands.keys()];
+  // Hints stay inside what the level may ask for. Only Total Notes reaches the pairs, triples and Y-wing.
+  const level = (cages.length ? KILLER_LEVELS : LEVELS)[difficulty];
   const has = (i, d) => cands.has(i) && cands.get(i).has(d);
   const boxName = i => `box ${boxIndex(i) + 1}`;
   // A cell still wants these digits if the player has them noted, or has not noted the cell at
@@ -4357,7 +4383,7 @@ function findHint() {
 
   // 2. a note the board already disproves. Not on a Total Notes board: a round saved before its start
   // notes were pruned holds hundreds of them, and naming one per hint would bury every technique.
-  for (const i of (cages.length ? KILLER_LEVELS : LEVELS)[difficulty].allNotes ? [] : empties) {
+  for (const i of level.allNotes ? [] : empties) {
     for (let d = 1; d <= 9; d++) {
       if (!(notes[i] & (1 << (d - 1))) || has(i, d)) continue;
       let blocker = -1;
@@ -4420,6 +4446,8 @@ function findHint() {
       }
     }
   }
+
+  if (level.max < RANK.indexOf('Locked candidate')) return null;
 
   // 5. a box digit trapped on one line
   for (let b = 0; b < 9; b++) {
@@ -4484,7 +4512,8 @@ function findHint() {
   }
 
   // 7. a few cells in a unit sharing the same few candidates
-  for (const [kind, units] of [['row', ROWS], ['column', COLS], ['box', BOXES]]) {
+  const setUnits = level.allNotes ? [['row', ROWS], ['column', COLS], ['box', BOXES]] : [];
+  for (const [kind, units] of setUnits) {
     for (let u = 0; u < 9; u++) {
       const live = units[u].filter(j => cands.has(j));
       for (const n of [2, 3]) {
@@ -4509,7 +4538,7 @@ function findHint() {
   }
 
   // 8. two numbers confined to two cells
-  for (const [kind, units] of [['row', ROWS], ['column', COLS], ['box', BOXES]]) {
+  for (const [kind, units] of setUnits) {
     for (let u = 0; u < 9; u++) {
       const live = units[u].filter(j => cands.has(j));
       for (let d1 = 1; d1 <= 9; d1++) {
@@ -4535,6 +4564,8 @@ function findHint() {
       }
     }
   }
+
+  if (level.max < RANK.indexOf('X-wing')) return null;
 
   // 9. an X-wing: two lines where a digit sits in the same two places
   for (let d = 1; d <= 9; d++) {
@@ -4588,6 +4619,8 @@ function findHint() {
     }
   }
 
+  if (!level.allNotes) return null;
+
   // 11. a Y-wing: a two-candidate pivot and two pincers that force the same number out of one of them
   const seesBoth = (i, j) => i !== j && (((i / 9) | 0) === ((j / 9) | 0) || i % 9 === j % 9 || boxIndex(i) === boxIndex(j));
   for (const pivot of empties) {
@@ -4623,8 +4656,9 @@ function findHint() {
   return null;
 }
 
-// Killer boards take their patterns from the same ladder that dealt them.
+// Killer boards take their patterns from the same ladder that dealt them, no higher than the level goes.
 function killerHint() {
+  const level = KILLER_LEVELS[difficulty];
   for (;;) {
     const cands = new Int16Array(81);
     for (let i = 0; i < 81; i++) {
@@ -4632,7 +4666,7 @@ function killerHint() {
       cands[i] = candidateMask(values, i) & ~struck[i];
       for (const j of cageMates(i)) if (values[j]) cands[i] &= ~(1 << (values[j] - 1));
     }
-    const step = killerStep(cageCtx, values, cands, 3, !KILLER_LEVELS[difficulty].noSets);
+    const step = killerStep(cageCtx, values, cands, level.max ?? 3, !level.noSets);
     if (!step) return null;
     if (!step.elim) return killerWords(step, [], [step.cell]);
     const open = step.elim.filter(([j, mask]) => !notes[j] || (notes[j] & mask));
@@ -4722,9 +4756,9 @@ function finish() {
   const timing = `${cages.length ? 'Killer ' : ''}${levels()[difficulty].name}${grade ? ` · ${grade}` : ''} · ${formatScore(elapsed)}`;
   const detail = checkErrors ? `${timing} · ${mistakes === 0 ? 'no mistakes' : `${mistakes} ${mistakes === 1 ? 'mistake' : 'mistakes'}`}` : timing;
   endRound(true, { title: 'SOLVED', detail });
-  if (best !== before) saved.set(bestKey(), best);
+  if (best !== before && !FIXED_SEED) saved.set(bestKey(), best);
   if (inRound && !FIXED_SEED) saved.set('stats', recordWin(readStats(saved.get('stats', null)), statsGroup(), elapsed, dayKey(new Date())));
-  saved.remove('state');
+  clearSaved();
   [523.25, 659.25, 783.99].forEach((freq, k) => setTimeout(() => sound(freq, 0.55, 'sine', freq, 0.08), k * 110));
 }
 
@@ -4914,7 +4948,7 @@ function endRound(won, { title, detail } = {}) {
   if (state !== 'playing') return;
   // A first round that scored nothing sets no best worth cheering.
   const isBest = BEST_IS === 'lower' ? won && (best === null || score < best) : score > (best ?? 0);
-  if (isBest) { best = score; saved.set('best', best); $('best').textContent = formatScore(best); }
+  if (isBest) { best = score; if (!FIXED_SEED) saved.set('best', best); $('best').textContent = formatScore(best); }
   $('over-title').textContent = title ?? (won ? 'YOU WIN' : 'GAME OVER');
   $('over-detail').textContent = detail ?? `Score ${formatScore(score)}`;
   $('over-best').textContent = isBest ? 'New best!' : '';
