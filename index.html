@@ -446,7 +446,7 @@
 const NAME = 'sudoku';
 // The release shown on the title and pause screens, so a phone can tell which build it has cached.
 // Add 0.1 before each publish (README.md, "Publishing"). Not the cache VERSION in sw.js.
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 for (const el of document.querySelectorAll('[data-version]')) el.textContent = 'v' + APP_VERSION;
 const PALETTE = themed({
   mode: 'dark',
@@ -4468,18 +4468,29 @@ function hintList(cells) {
   return cells.slice(0, 3).map(hintName).join(', ') + (cells.length > 3 ? '…' : '');
 }
 
-// Eliminations a hint has already spelled out (or that the player's notes show as done) are kept,
-// per puzzle, so the next hint can build on them. They are proven by the pattern, never taken
-// from the notes themselves, which are often only half pencilled in.
-let struck = new Int16Array(81), struckFor = '';
+// Eliminations are kept per puzzle, so the next hint can build on them: `struck` holds what a hint
+// has spelled out, `skipped` what was passed over because the player's notes hold none of it. They
+// are proven by the pattern, never taken from the notes themselves, which are often only half
+// pencilled in.
+let struck = new Int16Array(81), skipped = new Int16Array(81), struckFor = '';
 
 function strike(elim) {
   for (const [j, mask] of elim) struck[j] |= mask;
 }
+function skip(elim) {
+  for (const [j, mask] of elim) skipped[j] |= mask;
+}
+
+// The part of an elimination the player can act on: only digits noted in the cell. A cell without
+// notes has nothing to cross out.
+const inNotes = elim => elim.map(([j, mask]) => [j, mask & notes[j]]).filter(([, mask]) => mask);
+const crossOut = elim => `Cross out ${elim.slice(0, 3).map(([j, mask]) => `${maskDigits(mask).join('')} from ${hintName(j)}`).join(', ')}${elim.length > 3 ? '…' : ''}.`;
 
 function findHint() {
   const key = puzzle.join('') + cages.map(c => `/${c.cells[0]}:${c.sum}`).join('');
-  if (key !== struckFor) { struckFor = key; struck = new Int16Array(81); }
+  if (key !== struckFor) { struckFor = key; struck = new Int16Array(81); skipped = new Int16Array(81); }
+  // a digit passed over has been noted since: work the eliminations out again, so it can be named
+  if (skipped.some((mask, i) => mask & notes[i])) skipped = new Int16Array(81);
   const cands = new Map();
   for (let i = 0; i < 81; i++) {
     if (values[i]) continue;
@@ -4494,9 +4505,8 @@ function findHint() {
   const level = (cages.length ? KILLER_LEVELS : LEVELS)[difficulty];
   const has = (i, d) => cands.has(i) && cands.get(i).has(d);
   const boxName = i => `box ${boxIndex(i) + 1}`;
-  // A cell still wants these digits if the player has them noted, or has not noted the cell at
-  // all. Once the player has crossed them out, the hint has been taken and moves on.
-  const wants = (j, digits) => notes[j] === 0 || digits.some(d => notes[j] & (1 << (d - 1)));
+  // Only a digit the player has noted can be crossed out of a cell.
+  const wants = (j, d) => notes[j] & (1 << (d - 1));
 
   // 1. a number that cannot be right
   for (let i = 0; i < 81; i++) {
@@ -4531,16 +4541,17 @@ function findHint() {
 
   if (cages.length) return killerHint();
 
-  for (const [i, set] of cands) for (const d of [...set]) if (struck[i] & (1 << (d - 1))) set.delete(d);
+  for (const [i, set] of cands) for (const d of [...set]) if ((struck[i] | skipped[i]) & (1 << (d - 1))) set.delete(d);
 
   // What a pattern really removes: [cell, mask] for every candidate still standing.
   const removes = (list, digits) => list
     .map(j => [j, digits.filter(d => has(j, d)).reduce((m, d) => m | (1 << (d - 1)), 0)])
     .filter(([, m]) => m);
-  // Returns the hint, or, when the player has already crossed it all out, moves on to the next.
-  const offer = (elim, cut, hintFor) => {
-    if (cut.length) return { ...hintFor, cut, elim };
-    strike(elim);
+  // Returns the hint, or, when none of it is in the player's notes, moves on to the next.
+  const offer = (elim, hintFor) => {
+    const asked = inNotes(elim);
+    if (asked.length) return { cut: asked.map(([j]) => j), ...hintFor, elim: asked };
+    skip(elim);
     return findHint();
   };
 
@@ -4590,8 +4601,8 @@ function findHint() {
       if (rows.size === 1) {
         const r = [...rows][0];
         const cuts = ROWS[r].filter(j => !BOXES[b].includes(j) && has(j, d));
-        const open = cuts.filter(j => wants(j, [d]));
-        if (cuts.length) return offer(removes(cuts, [d]), open, {
+        const open = cuts.filter(j => wants(j, d));
+        if (cuts.length) return offer(removes(cuts, [d]), {
           cells: spots, region: ROWS[r],
           lines: [
             `The ${d}s in one box are trapped on a single row.`,
@@ -4603,8 +4614,8 @@ function findHint() {
       if (cols.size === 1) {
         const c = [...cols][0];
         const cuts = COLS[c].filter(j => !BOXES[b].includes(j) && has(j, d));
-        const open = cuts.filter(j => wants(j, [d]));
-        if (cuts.length) return offer(removes(cuts, [d]), open, {
+        const open = cuts.filter(j => wants(j, d));
+        if (cuts.length) return offer(removes(cuts, [d]), {
           cells: spots, region: COLS[c],
           lines: [
             `The ${d}s in one box are trapped on a single column.`,
@@ -4627,9 +4638,9 @@ function findHint() {
         if (boxes.size !== 1) continue;
         const b = [...boxes][0];
         const cuts = BOXES[b].filter(j => !units[u].includes(j) && has(j, d));
-        const open = cuts.filter(j => wants(j, [d]));
+        const open = cuts.filter(j => wants(j, d));
         if (!cuts.length) continue;
-        return offer(removes(cuts, [d]), open, {
+        return offer(removes(cuts, [d]), {
           cells: spots, region: BOXES[b],
           lines: [
             `All the ${d}s left in one ${kind} sit inside a single box.`,
@@ -4652,14 +4663,14 @@ function findHint() {
           for (const j of group) for (const d of cands.get(j)) union.add(d);
           if (union.size !== n) continue;
           const cuts = live.filter(j => !group.includes(j) && [...cands.get(j)].some(d => union.has(d)));
-          const open = cuts.filter(j => wants(j, [...union]));
           if (!cuts.length) continue;
-          return offer(removes(cuts, [...union]), open, {
+          const elim = removes(cuts, [...union]);
+          return offer(elim, {
             cells: group, region: units[u],
             lines: [
               `${n} cells in one ${kind} share the same ${n} candidates.`,
               `Look at ${kind} ${u + 1}.`,
-              `Cross ${[...union].sort((a, b) => a - b).join(', ')} out of ${hintList(open)}.`,
+              crossOut(inNotes(elim)),
             ],
           });
         }
@@ -4676,20 +4687,17 @@ function findHint() {
           const s1 = live.filter(j => has(j, d1));
           const s2 = live.filter(j => has(j, d2));
           if (s1.length !== 2 || s2.length !== 2 || s1[0] !== s2[0] || s1[1] !== s2[1]) continue;
-          // only worth saying while those two cells still carry other notes to clear
-          const messy = s1.some(j => notes[j] === 0 || [...cands.get(j)].some(d => d !== d1 && d !== d2 && (notes[j] & (1 << (d - 1)))));
           const others = [1, 2, 3, 4, 5, 6, 7, 8, 9].filter(d => d !== d1 && d !== d2);
           const elim = removes(s1, others);
           if (!elim.length) continue;
-          if (!messy) { strike(elim); return findHint(); }
-          return {
-            cells: s1, cut: [], elim, region: units[u],
+          return offer(elim, {
+            cells: s1, cut: [], region: units[u],
             lines: [
               `Two numbers fit in only two cells of one ${kind}.`,
               `Look at ${kind} ${u + 1}.`,
               `${d1} and ${d2} are locked to ${hintName(s1[0])} and ${hintName(s1[1])} — cross out their other notes.`,
             ],
-          };
+          });
         }
       }
     }
@@ -4710,9 +4718,9 @@ function findHint() {
           if (key(first[0]) !== key(second[0]) || key(first[1]) !== key(second[1])) continue;
           const lines = [key(first[0]), key(first[1])];
           const cuts = lines.flatMap(line => across[line].filter(j => has(j, d) && ![a, b].includes(kind === 'row' ? (j / 9) | 0 : j % 9)));
-          const open = cuts.filter(j => wants(j, [d]));
+          const open = cuts.filter(j => wants(j, d));
           if (!cuts.length) continue;
-          return offer(removes(cuts, [d]), open, {
+          return offer(removes(cuts, [d]), {
             cells: [...first, ...second], region: [],
             lines: [
               `An X-wing on the ${d} is hiding in two ${kind}s.`,
@@ -4735,9 +4743,9 @@ function findHint() {
         const lines = new Set(spots.flat().map(key));
         if (lines.size !== 3) continue;
         const cuts = [...lines].flatMap(line => across[line].filter(j => has(j, d) && !trio.includes(kind === 'row' ? (j / 9) | 0 : j % 9)));
-        const open = cuts.filter(j => wants(j, [d]));
+        const open = cuts.filter(j => wants(j, d));
         if (!cuts.length) continue;
-        return offer(removes(cuts, [d]), open, {
+        return offer(removes(cuts, [d]), {
           cells: [...new Set(spots.flat())], region: [],
           lines: [
             `A swordfish on the ${d} is hiding in three ${kind}s.`,
@@ -4767,9 +4775,9 @@ function findHint() {
         const wing1 = d1.find(d => d !== shared1), wing2 = d2.find(d => d !== shared2);
         if (wing1 === undefined || wing1 !== wing2) continue;
         const cuts = empties.filter(j => j !== pivot && has(j, wing1) && seesBoth(p1, j) && seesBoth(p2, j));
-        const open = cuts.filter(j => wants(j, [wing1]));
+        const open = cuts.filter(j => wants(j, wing1));
         if (!cuts.length) continue;
-        return offer(removes(cuts, [wing1]), open, {
+        return offer(removes(cuts, [wing1]), {
           cells: [pivot, p1, p2], region: [],
           lines: [
             `A pivot with two candidates, and two pincers that each see it and share its numbers.`,
@@ -4793,37 +4801,33 @@ function killerHint() {
     const cands = new Int16Array(81);
     for (let i = 0; i < 81; i++) {
       if (values[i]) continue;
-      cands[i] = candidateMask(values, i) & ~struck[i];
+      cands[i] = candidateMask(values, i) & ~(struck[i] | skipped[i]);
       for (const j of cageMates(i)) if (values[j]) cands[i] &= ~(1 << (values[j] - 1));
     }
     const step = killerStep(cageCtx, values, cands, level.max ?? 3, !level.noSets);
     if (!step) return null;
     if (!step.elim) return killerWords(step, [], [step.cell]);
-    const open = step.elim.filter(([j, mask]) => !notes[j] || (notes[j] & mask));
-    if (open.length) return { ...killerWords(step, open.map(([j]) => j), step.cells), elim: step.elim };
-    strike(step.elim);                   // already crossed out: go on to what follows
+    const elim = inNotes(step.elim);
+    if (elim.length) return { ...killerWords(step, elim, step.cells), elim };
+    skip(step.elim);                     // nothing of it in the notes: go on to what follows
   }
 }
 
-function killerWords(step, cut, ringed) {
+function killerWords(step, elim, ringed) {
   const { tag, digit, name } = step;
   const where = name ?? 'the cage';
-  const crossed = () => `Cross out ${cut.slice(0, 3).map(j => {
-    const mask = step.elim.find(([c]) => c === j)[1];
-    return `${maskDigits(mask).filter(d => !notes[j] || (notes[j] & (1 << (d - 1)))).join('')} from ${hintName(j)}`;
-  }).join(', ')}${cut.length > 3 ? '…' : ''}.`;
   const sumOf = () => `${hintList(step.cells)} must add up to ${step.total}`;
   const lines = {
     naked: () => ['One cell can only take a single number.', `Look at box ${boxIndex(step.cell) + 1}.`, `Only ${digit} fits in ${hintName(step.cell)}.`],
     hidden: () => ['A number has only one place left.', `Look at ${where}.`, `${hintName(step.cell)} is the only cell for ${digit} in ${where}.`],
-    cage: () => ['A cage sum rules some numbers out.', `Look at the ${step.group.total} cage at ${hintName(step.group.cells[0])}.`, `${sumOf()} without repeating. ${crossed()}`],
-    45: () => ['The rule of 45: every row, column and box adds up to 45.', `Compare the cage sums with ${where}.`, `${sumOf()}. ${crossed()}`],
-    locked: () => [`The ${digit}s in one ${where.split(' ')[0]} are locked into one line, box or cage.`, `Look at ${where}.`, `${where}'s ${digit} is in ${hintList(step.cells)}. ${crossed()}`],
-    must: () => [`A cage cannot be made without a ${digit}.`, `Look at the cage at ${hintName(step.region[0])}.`, `The ${digit} is in ${hintList(step.cells)}. ${crossed()}`],
-    'naked-set': () => ['A few cells share the same few candidates.', `Look at ${where}.`, `${hintList(step.cells)} take ${step.digits.join(', ')} between them. ${crossed()}`],
-    'hidden-set': () => ['A few numbers fit in only as many cells.', `Look at ${where}.`, `${step.digits.join(', ')} are locked to ${hintList(step.cells)}. ${crossed()}`],
+    cage: () => ['A cage sum rules some numbers out.', `Look at the ${step.group.total} cage at ${hintName(step.group.cells[0])}.`, `${sumOf()} without repeating. ${crossOut(elim)}`],
+    45: () => ['The rule of 45: every row, column and box adds up to 45.', `Compare the cage sums with ${where}.`, `${sumOf()}. ${crossOut(elim)}`],
+    locked: () => [`The ${digit}s in one ${where.split(' ')[0]} are locked into one line, box or cage.`, `Look at ${where}.`, `${where}'s ${digit} is in ${hintList(step.cells)}. ${crossOut(elim)}`],
+    must: () => [`A cage cannot be made without a ${digit}.`, `Look at the cage at ${hintName(step.region[0])}.`, `The ${digit} is in ${hintList(step.cells)}. ${crossOut(elim)}`],
+    'naked-set': () => ['A few cells share the same few candidates.', `Look at ${where}.`, `${hintList(step.cells)} take ${step.digits.join(', ')} between them. ${crossOut(elim)}`],
+    'hidden-set': () => ['A few numbers fit in only as many cells.', `Look at ${where}.`, `${step.digits.join(', ')} are locked to ${hintList(step.cells)}. ${crossOut(elim)}`],
   }[tag]();
-  return { cells: ringed, cut, region: step.region, lines };
+  return { cells: ringed, cut: elim.map(([j]) => j), region: step.region, lines };
 }
 
 function requestHint() {
