@@ -335,6 +335,7 @@
     <button type="button" data-option="check">Check errors: off</button>
     <button type="button" data-option="theme">Theme: dark</button>
     <button type="button" data-option="sound" class="touch">Sound: on</button>
+    <button type="button" data-bell class="touch" aria-label="Test sound">🔔</button>
   </div>
   <p class="dim kb">Flow: pick a number with the keys, click a cell or press Enter to place it</p>
   <p class="dim touch">Flow: pick a number under the board, then tap the cells it goes in</p>
@@ -351,6 +352,7 @@
   <div class="options" id="pause-options">
     <button type="button" data-option="theme">Theme: dark</button>
     <button type="button" data-option="sound" class="touch">Sound: on</button>
+    <button type="button" data-bell class="touch" aria-label="Test sound">🔔</button>
   </div>
   <p class="dim credit" id="bank-credit-paused" hidden>Expert killer puzzles by <a href="https://cagepixel.com" target="_blank" rel="noopener">CagePixel (cagepixel.com)</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, re-encoded</p>
   <p class="leave kb">Press <span class="key">Q</span> to go back to Game Vibes</p>
@@ -423,7 +425,7 @@
 const NAME = 'sudoku';
 // The release shown on the title and pause screens, so a phone can tell which build it has cached.
 // Add 0.1 before each publish (README.md, "Publishing"). Not the cache VERSION in sw.js.
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 for (const el of document.querySelectorAll('[data-version]')) el.textContent = 'v' + APP_VERSION;
 const PALETTE = themed({
   mode: 'dark',
@@ -613,6 +615,55 @@ function sound(freq = 440, seconds = 0.1, type = 'square', slideTo = freq, volum
   osc.start(t);
   osc.stop(t + seconds);
 }
+// The bell in the menus: a clearly audible beep, to check that sound works on the phone.
+// Unlike sound(), it waits for the context to be running, since resume() finishes after the tap on some phones.
+let _silentClip = null;
+function ringBell() {
+  if (_muted) {
+    for (const button of document.querySelectorAll('[data-bell]')) {
+      button.textContent = 'Sound off';
+      clearTimeout(button._bellTimer);
+      button._bellTimer = setTimeout(() => { button.textContent = '🔔'; }, 1500);
+    }
+    return;
+  }
+  try {
+    _audio ??= new AudioContext();
+    const resumed = _audio.resume();
+    // A moment of silent HTML audio asks iOS for playback, so Web Audio is heard even with the ring/silent switch on.
+    try {
+      if (!_silentClip) {
+        const rate = 8000, n = 800, wav = new DataView(new ArrayBuffer(44 + n));
+        const tag = (at, text) => { for (let k = 0; k < text.length; k++) wav.setUint8(at + k, text.charCodeAt(k)); };
+        tag(0, 'RIFF'); wav.setUint32(4, 36 + n, true); tag(8, 'WAVE'); tag(12, 'fmt ');
+        wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+        wav.setUint32(24, rate, true); wav.setUint32(28, rate, true); wav.setUint16(32, 1, true); wav.setUint16(34, 8, true);
+        tag(36, 'data'); wav.setUint32(40, n, true);
+        for (let k = 0; k < n; k++) wav.setUint8(44 + k, 128);
+        _silentClip = new Audio(URL.createObjectURL(new Blob([wav.buffer], { type: 'audio/wav' })));
+        _silentClip.setAttribute('playsinline', '');
+      }
+      _silentClip.play()?.catch(() => {});
+    } catch {}
+    const beep = () => {
+      if (_muted || _audio.state !== 'running') return;
+      const t = _audio.currentTime, osc = _audio.createOscillator(), gain = _audio.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(880, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.3, t + 0.015);
+      gain.gain.setValueAtTime(0.3, t + 0.24);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+      osc.connect(gain).connect(_audio.destination);
+      osc.start(t);
+      osc.stop(t + 0.31);
+    };
+    if (_audio.state === 'running') beep();
+    else Promise.resolve(resumed).then(beep, () => {});
+  } catch {}
+}
+for (const button of document.querySelectorAll('[data-bell]')) button.addEventListener('click', ringBell);
+
 // Noise for knocks, thuds, explosions and mechanical clicks: lower `tone` sounds duller.
 function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
   if (_muted || _audio?.state !== 'running') return;
